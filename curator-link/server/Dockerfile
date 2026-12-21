@@ -12,4 +12,4 @@ COPY --from=deps /srv/.venv /srv/.venv
 COPY app /srv/app
 ENV PATH="/srv/.venv/bin:${PATH}" PYTHONUNBUFFERED=1 PORT=8080
 USER curator
-CMD ["sh", "-c", "exec uvicorn app.asgi:app --host 0.0.0.0 --port ${PORT}"]
+CMD ["sh", "-c", "exec uvicorn app.asgi:app --host 0.0.0.0 --port ${PORT} --no-access-log --no-server-header"]

@@ -14,7 +14,9 @@ curl -X POST "$API_BASE/v1/links" \
 | --- | --- |
 | 200 | 발급됨. `link` 를 쓴다 |
 | 202 | 25초 안에 못 끝냄. `GET /v1/links/{productId}` 로 다시 조회한다 |
-| 401 / 422 / 429 | API 키가 틀림 / 29CM 상품 주소가 아님 / 하루 상한 100건을 넘음 |
+| 401 / 422 | API 키가 틀림 / 29CM 상품 주소가 아님 |
+| 413 | 요청 본문이 8KB 를 넘음 |
+| 429 | 키 하나로 1분에 30번 넘게 부름, 또는 24시간에 새 상품 100건을 넘음 |
 | 404 | 29CM 에 없는 상품 |
 | 502 / 503 | 발급 실패 / 29CM 로그인이 풀림. 다시 요청하면 새로 시도한다 |
 
@@ -40,6 +42,24 @@ curl -X POST "$API_BASE/v1/links" \
 ./curator-link/deploy.sh           # 서버. 처음이면 gcloud auth login 먼저
 ./curator-link/worker/install.sh   # 발급 작업자. 29CM 에 로그인된 Mac 에서
 tail -f ~/.local/state/curator-link/worker.log
+```
+
+## 키와 요청 기록
+
+쓰는 곳마다 키를 따로 발급하면 요청 기록에 이름이 남고, 한 곳만 골라 차단할 수 있다.
+
+```bash
+./curator-link/keys.sh add blog      # 키는 화면에 나오지 않고 ~/.config/pocket/curator-link-keys/blog.key 에 저장된다
+./curator-link/keys.sh remove blog
+```
+
+서버는 `/health` 말고 모든 경로에서 키를 먼저 확인하고, 8KB 가 넘는 본문은 받지 않는다.
+요청마다 키 이름, 막은 이유, 상품번호, 접속 주소를 남긴다. 키와 본문은 남기지 않는다. 기록은 30일 보관된다.
+
+```bash
+# 최근 하루의 요청. 막은 것만 보려면 조건에  AND jsonPayload.blocked:*  를 더한다
+gcloud logging read 'resource.labels.service_name="curator-link" AND jsonPayload.event="request"' \
+  --freshness=1d --format='value(timestamp,jsonPayload.message,jsonPayload.productId,jsonPayload.ip)'
 ```
 
 테스트는 실제 PostgreSQL 이 필요하다: `cd curator-link/server && TEST_DATABASE_URL=… uv run pytest`

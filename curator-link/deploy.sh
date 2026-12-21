@@ -53,8 +53,10 @@ fi
 for key in api-key worker-key; do
   have_secret "$NAME-$key" || openssl rand -hex 24 | tr -d '\n' | put_secret "$NAME-$key"
 done
+# 쓰는 곳마다 따로 준 키의 목록. keys.sh 가 고친다.
+have_secret "$NAME-client-keys" || printf '{}' | put_secret "$NAME-client-keys"
 # 시크릿마다 따로 허용한다. 이 서비스 계정은 포켓의 시크릿을 읽지 못한다.
-for secret in database-url api-key worker-key; do
+for secret in database-url api-key client-keys worker-key; do
   gcloud secrets add-iam-policy-binding "$NAME-$secret" --member="serviceAccount:$SA" \
     --role=roles/secretmanager.secretAccessor --format=none >/dev/null
 done
@@ -65,7 +67,7 @@ gcloud run deploy "$NAME" --source=server --region="$REGION" --quiet \
   --service-account="$SA" --allow-unauthenticated \
   --max-instances=1 --concurrency=80 --memory=512Mi --timeout=60 \
   --set-cloudsql-instances="$SQL_CONN" \
-  --set-secrets="DATABASE_URL=$NAME-database-url:latest,API_KEY=$NAME-api-key:latest,WORKER_KEY=$NAME-worker-key:latest"
+  --set-secrets="DATABASE_URL=$NAME-database-url:latest,API_KEY=$NAME-api-key:latest,CLIENT_KEYS=$NAME-client-keys:latest,WORKER_KEY=$NAME-worker-key:latest"
 
 say "4/4  연기 검사와 이 Mac 의 설정"
 BASE="$(gcloud run services describe "$NAME" --region="$REGION" --format='value(status.url)')"
