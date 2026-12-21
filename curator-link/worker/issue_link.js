@@ -14,8 +14,9 @@
   for (let i = 0; i < 60 && !missing() && !blocked() && !(share() && loggedIn()); i++) await sleep(250);
   if (blocked()) return { error: 'blocked' };
   if (missing()) return { error: 'product_not_found' };
-  if (!loggedIn()) return { error: 'login_required' };
+  // 버튼도 없으면 로그인이 풀린 것이 아니라 화면이 덜 그려졌거나 바뀐 것이다. 이쪽은 다시 시도한다.
   if (!share()) return { error: 'share_button_missing' };
+  if (!loggedIn()) return { error: 'login_required' };
 
   // 화면의 「클립보드에 복사」 는 막고, 링크는 29CM 의 응답에서 바로 읽는다.
   let issued = null;

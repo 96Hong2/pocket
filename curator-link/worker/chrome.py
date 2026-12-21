@@ -34,61 +34,66 @@ class Chrome:
     def __enter__(self):
         if in_use():
             raise ChromeError("전용 크롬 창이 열려 있음")
+        self._sent = 0
+        self._rest = b""
+        self._received = []
+        self._process = None
         # 크롬은 3번으로 듣고 4번으로 답한다. 포트를 열지 않아 다른 프로그램이 끼어들 수 없다.
         # 이 프로세스의 3번은 네트워크 기능이 이미 쓰고 있을 수 있어, 번호는 셸에서 바꾼다.
         listen, self._out = os.pipe()
         self._in, answer = os.pipe()
-        self._process = subprocess.Popen(
-            [
-                "/bin/sh",
-                "-c",
-                'in=$1 out=$2; shift 2; exec "$@" 3<&"$in" 4>&"$out"',
-                "sh",
-                str(listen),
-                str(answer),
-                BINARY,
-                "--headless=new",
-                f"--user-data-dir={PROFILE}",
-                "--remote-debugging-pipe",
-                "--no-first-run",
-                "--no-default-browser-check",
-                # 29CM 의 로그인 정보는 크롬을 닫으면 지워지는 쿠키다. 이어서 열어야 남는다.
-                "--restore-last-session",
-                "--disable-extensions",
-                "--disable-sync",
-                "about:blank",
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            pass_fds=(listen, answer),
-        )
-        os.close(listen)
-        os.close(answer)
-        self._sent = 0
-        self._rest = b""
-        self._received = []
         try:
+            try:
+                self._process = subprocess.Popen(
+                    [
+                        "/bin/sh",
+                        "-c",
+                        'in=$1 out=$2; shift 2; exec "$@" 3<&"$in" 4>&"$out"',
+                        "sh",
+                        str(listen),
+                        str(answer),
+                        BINARY,
+                        "--headless=new",
+                        f"--user-data-dir={PROFILE}",
+                        "--remote-debugging-pipe",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        # 29CM 의 로그인 정보는 크롬을 닫으면 지워지는 쿠키다. 이어서 열어야 남는다.
+                        "--restore-last-session",
+                        "--disable-extensions",
+                        "--disable-sync",
+                        "about:blank",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    pass_fds=(listen, answer),
+                )
+            finally:
+                os.close(listen)
+                os.close(answer)
             self._call("Browser.getVersion")
-        except ChromeError:
+        except BaseException:
+            # with 는 시작하다 실패하면 __exit__ 을 부르지 않는다. 남은 크롬이 폴더를 계속 붙잡게 된다.
             self.__exit__()
             raise
         return self
 
     def __exit__(self, *_):
-        # 스스로 닫게 해야 새로 받은 로그인 정보가 디스크에 남는다.
-        try:
-            self._call("Browser.close", timeout=5)
-        except ChromeError:
-            pass
-        for stop in (None, self._process.terminate, self._process.kill):
-            if stop:
-                stop()
+        if self._process:
+            # 스스로 닫게 해야 새로 받은 로그인 정보가 디스크에 남는다.
             try:
-                self._process.wait(10)
-                break
-            except subprocess.TimeoutExpired:
-                continue
+                self._call("Browser.close", timeout=5)
+            except (ChromeError, OSError, ValueError):
+                pass
+            for stop in (None, self._process.terminate, self._process.kill):
+                if stop:
+                    stop()
+                try:
+                    self._process.wait(10)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
         os.close(self._out)
         os.close(self._in)
 

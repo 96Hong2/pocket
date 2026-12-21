@@ -30,6 +30,7 @@ cat > "$PLIST" <<PLIST_XML
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
+  <key>ExitTimeOut</key><integer>40</integer>
   <key>EnvironmentVariables</key><dict>
     <key>HOME</key><string>$HOME</string>
     <key>PATH</key><string>/usr/bin:/bin</string>
@@ -41,9 +42,9 @@ PLIST_XML
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 # 앞 작업자가 완전히 내려가기 전에는 다시 올라가지 않는다. 잠깐 기다리며 되풀이한다.
-for try in 1 2 3 4 5 6; do
+for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null && break
-  [[ "$try" == 6 ]] && { echo "launchd 에 올리지 못했다."; exit 1; }
+  [[ "$try" == 20 ]] && { echo "launchd 에 올리지 못했다."; exit 1; }
   sleep 2
 done
 sleep 3

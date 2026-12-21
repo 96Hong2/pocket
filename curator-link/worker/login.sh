@@ -29,4 +29,6 @@ while kill -0 "$chrome" 2>/dev/null; do
   fi
   sleep 2
 done
-echo "로그인하지 않고 창이 닫혔다."; exit 1
+# 저장되기 전에 창을 직접 닫아도 크롬이 닫히면서 저장한다.
+[[ "$(saved_at)" != "$before" ]] && { echo "로그인을 저장했다."; exit; }
+echo "로그인하지 않고 창이 닫혔다. 바로 닫혔다면 발급 중이었을 수 있으니 다시 실행한다."; exit 1
