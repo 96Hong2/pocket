@@ -206,7 +206,7 @@ async def test_일시적인_실패는_세_번까지_다시_하고_요청하면_�
     for expected in ("pending", "pending", "failed"):
         assert await claim(client) == 1
         report = await client.post(
-            "/worker/links/1/result", json={"error": "aside_failed"}, headers=WORKER
+            "/worker/links/1/result", json={"error": "no_result"}, headers=WORKER
         )
         assert report.json()["status"] == expected
     assert (await client.get("/v1/links/1", headers=API)).status_code == 502
