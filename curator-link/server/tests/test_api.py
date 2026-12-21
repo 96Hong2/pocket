@@ -10,6 +10,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.config import Settings
+from app.gate import Gate
 from app.main import create_app
 
 DATABASE_URL = os.environ["TEST_DATABASE_URL"]
@@ -106,6 +107,36 @@ async def test_키가_있어도_큰_본문은_끝까지_읽지_않는다(client:
 
     assert (await client.post("/v1/links", content=body(), headers=API)).status_code == 413
     assert read == 2
+
+
+async def test_본문을_받다가_끊긴_요청은_실행하지_않는다() -> None:
+    ran = False
+
+    async def app(scope: object, receive: object, send: object) -> None:
+        nonlocal ran
+        ran = True
+
+    messages = iter(
+        [
+            {"type": "http.request", "body": b"{", "more_body": True},
+            {"type": "http.disconnect"},
+        ]
+    )
+
+    async def receive() -> dict[str, object]:
+        return next(messages)
+
+    async def send(message: object) -> None:
+        raise AssertionError("끊긴 연결에는 답하지 않는다")
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/worker/links/1/release",
+        "headers": [(b"x-api-key", b"w" * 32)],
+    }
+    await Gate(app, {}, "w" * 32, 20)(scope, receive, send)
+    assert not ran
 
 
 async def test_한_키가_몰아쳐도_다른_키와_작업자는_그대로_쓴다(client: AsyncClient) -> None:

@@ -32,30 +32,39 @@ fi
 umask 077
 mkdir -p "$KEY_DIR"
 file="$KEY_DIR/$name.key"
+# 중간에 끊긴 뒤 다시 돌려도 되게, 이미 있거나 이미 없는 이름이면 목록은 두고 아래의 서버 반영만 다시 한다.
 changed="$(python3 -c '
 import json, pathlib, secrets, sys
 action, name, file = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
 keys = json.load(sys.stdin)
+before = dict(keys)
 if action == "add":
-    if name in keys:
-        sys.exit(f"{name} 은 이미 있다. 새로 발급하려면 먼저 remove 한다.")
-    keys[name] = secrets.token_hex(24)
+    keys.setdefault(name, secrets.token_hex(24))
     file.write_text(keys[name])
-elif keys.pop(name, None) is None:
-    sys.exit(f"{name} 이라는 키가 없다.")
-print(json.dumps(keys))
+elif name in keys:
+    file.write_text(keys.pop(name))  # 막혔는지 확인할 때 쓰고 끝나면 지운다
+if keys != before:
+    print(json.dumps(keys))
 ' "$action" "$name" "$file" <<< "$current")"
+if [[ -n "$changed" ]]; then
+  printf '%s' "$changed" | gcloud secrets versions add "$SECRET" --data-file=- >/dev/null
+else
+  echo "목록에 이미 반영돼 있다. 서버에만 다시 반영한다."
+fi
 
-version="$(printf '%s' "$changed" | gcloud secrets versions add "$SECRET" --data-file=- --format='value(name)')"
 # 버전 번호를 적어야 설정이 달라져 새 키 목록을 읽은 서버로 바뀐다.
+version="$(gcloud secrets versions describe latest --secret="$SECRET" --format='value(name)')"
 gcloud run services update "$SERVICE" --region="$REGION" --quiet \
   --update-secrets="CLIENT_KEYS=$SECRET:${version##*/}" >/dev/null
 
+if [[ ! -f "$file" ]]; then
+  echo "$name 은 목록에 없다. 이 Mac 에 키 파일도 없어 막혔는지는 확인하지 못했다."; exit
+fi
 base="$(gcloud run services describe "$SERVICE" --region="$REGION" --format='value(status.url)')"
 # 요청한 적 없는 상품이라 키가 통하면 404, 막히면 401 이 온다.
 want=404; [[ "$action" == remove ]] && want=401
-code="$({ printf 'X-API-Key: '; cat "$file"; } | curl -sS -o /dev/null -w '%{http_code}' -H @- "$base/v1/links/0")"
-[[ "$code" == "$want" ]] || { echo "$name: $code 가 왔다. $want 여야 한다."; exit 1; }
+code="$({ printf 'X-API-Key: '; cat "$file"; } | curl -sS -o /dev/null -w '%{http_code}' -H @- "$base/v1/links/0")" || true
+[[ "$code" == "$want" ]] || { echo "$name: $code 가 왔다. $want 여야 한다. 같은 명령을 다시 돌린다."; exit 1; }
 
 if [[ "$action" == add ]]; then
   echo "발급했다: $name   클립보드로 복사하려면  pbcopy < $file"

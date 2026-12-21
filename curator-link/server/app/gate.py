@@ -6,6 +6,7 @@ import logging
 import time
 from collections import deque
 
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -68,6 +69,8 @@ class Gate:
                 await refuse(413, "요청 본문이 너무 큽니다.")
             else:
                 await self._app(scope, _replay(body, receive), watched_send)
+        except ClientDisconnect:
+            status = 499  # 보낸 쪽이 먼저 끊었다. 답할 곳이 없다
         finally:
             # 작업자가 5초마다 새 요청을 확인하는 것은 남기지 않는다. 남겨야 할 기록이 묻힌다.
             if not (scope["path"] == "/worker/claim" and status == 200):
@@ -93,10 +96,12 @@ class Gate:
 
 
 async def _read_body(receive: Receive) -> bytes | None:
-    """본문을 읽는다. 상한을 넘으면 나머지를 읽지 않고 None."""
+    """본문을 읽는다. 상한을 넘으면 나머지를 읽지 않고 None. 받다가 끊기면 ClientDisconnect."""
     body = b""
     while True:
         message = await receive()
+        if message["type"] == "http.disconnect":
+            raise ClientDisconnect
         chunk: bytes = message.get("body", b"")
         body += chunk
         if len(body) > MAX_BODY_BYTES:
