@@ -7,14 +7,15 @@
 import asyncio
 import hmac
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.responses import JSONResponse
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings
 from app.product_url import parse_product_id
@@ -69,16 +70,26 @@ def _present(row: LinkRow, response: Response) -> LinkResponse:
     )
 
 
-def _require(expected: str) -> Callable[..., None]:
-    def check(
-        given: Annotated[
-            HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
-        ],
-    ) -> None:
-        if not given or not hmac.compare_digest(given.credentials.encode(), expected.encode()):
-            raise HTTPException(401, "API 키를 확인해 주세요.")
+class KeyGate:
+    """경로 앞머리마다 정해 둔 키를 본문보다 먼저 확인한다.
 
-    return check
+    FastAPI 의 의존성은 본문을 다 읽고 푼 뒤에 돈다. 거기서 키를 보면 키 없는 사람도
+    수십 MB 본문을 메모리에 올려 작은 인스턴스를 죽일 수 있다.
+    """
+
+    def __init__(self, app: ASGIApp, keys: dict[str, str]) -> None:
+        self._app = app
+        self._expected = {prefix: f"Bearer {key}".encode() for prefix, key in keys.items()}
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            for prefix, expected in self._expected.items():
+                given = dict(scope["headers"]).get(b"authorization", b"")
+                if scope["path"].startswith(prefix) and not hmac.compare_digest(given, expected):
+                    refused = JSONResponse({"detail": "API 키를 확인해 주세요."}, 401)
+                    await refused(scope, receive, send)
+                    return
+        await self._app(scope, receive, send)
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -94,8 +105,7 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(
         title="curator-link", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
-    api_key = Depends(_require(settings.api_key))
-    worker_key = Depends(_require(settings.worker_key))
+    app.add_middleware(KeyGate, keys={"/v1/": settings.api_key, "/worker/": settings.worker_key})
 
     def store(request: Request) -> LinkStore:
         found: LinkStore = request.app.state.store
@@ -107,7 +117,7 @@ def create_app(settings: Settings) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/v1/links", dependencies=[api_key])
+    @app.post("/v1/links")
     async def create_link(body: LinkRequest, response: Response, links: Store) -> LinkResponse:
         product_id = parse_product_id(body.url)
         if product_id is None:
@@ -126,18 +136,22 @@ def create_app(settings: Settings) -> FastAPI:
             row = await links.get(product_id) or row
         return _present(row, response)
 
-    @app.get("/v1/links/{product_id}", dependencies=[api_key])
+    @app.get("/v1/links/{product_id}")
     async def read_link(product_id: int, response: Response, links: Store) -> LinkResponse:
         row = await links.get(product_id)
         if row is None:
             raise HTTPException(404, "요청한 적이 없는 상품입니다.")
         return _present(row, response)
 
-    @app.post("/worker/claim", dependencies=[worker_key])
+    @app.post("/worker/claim")
     async def claim(links: Store) -> dict[str, int | None]:
         return {"productId": await links.claim()}
 
-    @app.post("/worker/links/{product_id}/result", dependencies=[worker_key])
+    @app.post("/worker/links/{product_id}/release", status_code=204)
+    async def release(product_id: int, links: Store) -> None:
+        await links.release(product_id)
+
+    @app.post("/worker/links/{product_id}/result")
     async def report(product_id: int, body: WorkerResult, links: Store) -> LinkResponse:
         if body.link and body.link.startswith(LINK_PREFIX):
             row = await links.complete(product_id, body.link, body.name)

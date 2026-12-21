@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS affiliate_links (
 )
 """
 
+# 발급을 새로 시킨 때마다 한 줄. 실패한 상품을 되풀이해 요청하는 것도 하루 상한에 들어간다.
+_REQUESTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS issue_requests (
+    product_id   bigint NOT NULL,
+    requested_at timestamptz NOT NULL DEFAULT now()
+)
+"""
+
 _COLUMNS = "product_id, status, product_name, link, error"
 
 
@@ -66,6 +74,7 @@ class LinkStore:
     async def create_schema(self) -> None:
         async with self._pool.connection() as conn:
             await conn.execute(_SCHEMA)
+            await conn.execute(_REQUESTS_SCHEMA)
 
     async def get(self, product_id: int) -> LinkRow | None:
         async with self._rows() as (conn, c):
@@ -85,13 +94,14 @@ class LinkStore:
             row = await c.fetchone()
             if row and row.status != "failed":
                 return row
-            counted = await conn.execute(
-                "SELECT count(*) FROM affiliate_links"
-                " WHERE requested_at > now() - interval '24 hours'"
+            await conn.execute(
+                "DELETE FROM issue_requests WHERE requested_at < now() - interval '24 hours'"
             )
+            counted = await conn.execute("SELECT count(*) FROM issue_requests")
             counted_row = await counted.fetchone()
             if counted_row and counted_row[0] >= daily_limit:
                 raise DailyLimitExceededError
+            await conn.execute("INSERT INTO issue_requests (product_id) VALUES (%s)", (product_id,))
             await c.execute(
                 f"""
                 INSERT INTO affiliate_links (product_id) VALUES (%s)
@@ -138,6 +148,18 @@ class LinkStore:
             )
             row = await result.fetchone()
             return row[0] if row else None
+
+    async def release(self, product_id: int) -> None:
+        """작업자가 손도 못 댄 상품을 대기로 돌려놓는다. 시도한 횟수로 치지 않는다."""
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                """
+                UPDATE affiliate_links
+                SET status = 'pending', claimed_at = NULL, attempts = greatest(attempts - 1, 0)
+                WHERE product_id = %s AND status = 'processing'
+                """,
+                (product_id,),
+            )
 
     async def complete(
         self, product_id: int, link: str, product_name: str | None

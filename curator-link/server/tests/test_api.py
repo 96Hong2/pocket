@@ -24,7 +24,7 @@ def page(product_id: int) -> dict[str, str]:
 @pytest.fixture
 async def client() -> AsyncIterator[AsyncClient]:
     async with await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True) as conn:
-        await conn.execute("DROP TABLE IF EXISTS affiliate_links")
+        await conn.execute("DROP TABLE IF EXISTS affiliate_links, issue_requests")
     app = create_app(
         Settings(
             database_url=DATABASE_URL,
@@ -64,6 +64,40 @@ async def test_두_키는_서로의_일을_못_한다(client: AsyncClient) -> No
     assert (await client.post("/v1/links", json=page(1), headers=WORKER)).status_code == 401
     assert (await client.get("/v1/links/1", headers=WORKER)).status_code == 401
     assert (await client.post("/worker/claim", headers=API)).status_code == 401
+
+
+async def test_키가_없으면_본문을_읽지_않는다(client: AsyncClient) -> None:
+    read = 0
+
+    async def body() -> AsyncIterator[bytes]:
+        nonlocal read
+        for _ in range(100):
+            read += 1
+            yield b"x" * 100_000
+
+    for path in ("/v1/links", "/worker/claim"):
+        assert (await client.post(path, content=body())).status_code == 401
+    assert read == 0
+
+
+async def test_작업자가_돌려놓은_상품은_횟수를_쓰지_않고_다시_나온다(
+    client: AsyncClient,
+) -> None:
+    await client.post("/v1/links", json=page(1), headers=API)
+    for _ in range(5):
+        assert await claim(client) == 1
+        assert (await client.post("/worker/links/1/release", headers=WORKER)).status_code == 204
+    assert (await client.get("/v1/links/1", headers=API)).json()["status"] == "pending"
+
+
+async def test_실패한_상품을_되풀이해_요청해도_상한에_걸린다(client: AsyncClient) -> None:
+    codes = []
+    for _ in range(4):
+        codes.append((await client.post("/v1/links", json=page(1), headers=API)).status_code)
+        if await claim(client):
+            gone = {"error": "product_not_found"}
+            await client.post("/worker/links/1/result", json=gone, headers=WORKER)
+    assert codes == [202, 202, 202, 429]
 
 
 async def test_제휴_링크가_아닌_주소는_성공으로_받지_않는다(client: AsyncClient) -> None:

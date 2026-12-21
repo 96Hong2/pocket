@@ -10,7 +10,8 @@ LABEL=com.hong.curator-link
 HOME_DIR="$HOME/.local/share/curator-link"
 STATE_DIR="$HOME/.local/state/curator-link"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-ASIDE_DIR="$(dirname "$(command -v aside)")"
+ASIDE="$(command -v aside)" || { echo "aside 명령이 없다. Aside CLI 를 먼저 설치한다."; exit 1; }
+ASIDE_DIR="$(dirname "$ASIDE")"
 
 [[ -f "$HOME/.config/pocket/curator-link.env" ]] || {
   echo "~/.config/pocket/curator-link.env 가 없다. 먼저 deploy.sh 를 돌린다."; exit 1; }
@@ -39,6 +40,11 @@ cat > "$PLIST" <<PLIST_XML
 PLIST_XML
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
+# 앞 작업자가 완전히 내려가기 전에는 다시 올라가지 않는다. 잠깐 기다리며 되풀이한다.
+for try in 1 2 3 4 5 6; do
+  launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null && break
+  [[ "$try" == 6 ]] && { echo "launchd 에 올리지 못했다."; exit 1; }
+  sleep 2
+done
 sleep 3
 tail -n 3 "$STATE_DIR/worker.log"

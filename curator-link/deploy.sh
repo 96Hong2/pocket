@@ -40,7 +40,12 @@ gcloud sql databases describe "$DB" --instance="$SQL_INSTANCE" >/dev/null 2>&1 |
   gcloud sql databases create "$DB" --instance="$SQL_INSTANCE"
 if ! have_secret "$NAME-database-url"; then
   password="$(openssl rand -hex 24)"
-  gcloud sql users create "$DB" --instance="$SQL_INSTANCE" --password="$password" >/dev/null
+  # 지난번에 계정만 만들고 끊겼으면 새 비밀번호로 바꿔 이어 간다.
+  if gcloud sql users list --instance="$SQL_INSTANCE" --format='value(name)' | grep -qx "$DB"; then
+    gcloud sql users set-password "$DB" --instance="$SQL_INSTANCE" --password="$password" >/dev/null
+  else
+    gcloud sql users create "$DB" --instance="$SQL_INSTANCE" --password="$password" >/dev/null
+  fi
   printf 'postgresql://%s:%s@/%s?host=/cloudsql/%s' "$DB" "$password" "$DB" "$SQL_CONN" |
     put_secret "$NAME-database-url"
   unset password
@@ -65,16 +70,14 @@ gcloud run deploy "$NAME" --source=server --region="$REGION" --quiet \
 say "4/4  연기 검사와 이 Mac 의 설정"
 BASE="$(gcloud run services describe "$NAME" --region="$REGION" --format='value(status.url)')"
 curl -fsS "$BASE/health"; echo
-code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE/worker/claim")"
+code="$(curl -sS -o /dev/null -w '%{http_code}' -d '' "$BASE/worker/claim")"
 [[ "$code" == "401" ]] || { echo "키 없이 $code 가 왔다. 401 이어야 한다."; exit 1; }
 
+api_key="$(gcloud secrets versions access latest --secret="$NAME-api-key")"
+worker_key="$(gcloud secrets versions access latest --secret="$NAME-worker-key")"
 mkdir -p "$(dirname "$CONFIG")"
 umask 077
-{
-  echo "API_BASE=$BASE"
-  echo "API_KEY=$(gcloud secrets versions access latest --secret="$NAME-api-key")"
-  echo "WORKER_KEY=$(gcloud secrets versions access latest --secret="$NAME-worker-key")"
-  echo "NOTIFY_COMMAND=~/.claude/scripts/tg_send.sh"
-} > "$CONFIG"
+printf 'API_BASE=%s\nAPI_KEY=%s\nWORKER_KEY=%s\nNOTIFY_COMMAND=~/.claude/scripts/tg_send.sh\n' \
+  "$BASE" "$api_key" "$worker_key" > "$CONFIG"
 chmod 600 "$CONFIG"
 echo "주소 $BASE   키는 $CONFIG 에 있다. 이어서 worker/install.sh 를 돌린다."
