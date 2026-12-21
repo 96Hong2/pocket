@@ -44,7 +44,7 @@ def call(config, path, body=None):
         config["API_BASE"] + path,
         data=json.dumps(body or {}).encode(),
         headers={
-            "Authorization": "Bearer " + config["WORKER_KEY"],
+            "X-API-Key": config["WORKER_KEY"],
             "Content-Type": "application/json",
         },
         method="POST",

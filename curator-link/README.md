@@ -5,7 +5,7 @@
 ```bash
 source ~/.config/pocket/curator-link.env
 curl -X POST "$API_BASE/v1/links" \
-  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   -d '{"url": "https://www.29cm.co.kr/products/1234567"}'
 # {"productId":1234567,"status":"done","link":"https://curator.29cm.co.kr/short-link/goods/…","productName":"…"}
 ```

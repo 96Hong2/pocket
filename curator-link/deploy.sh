@@ -75,6 +75,10 @@ code="$(curl -sS -o /dev/null -w '%{http_code}' -d '' "$BASE/worker/claim")"
 
 api_key="$(gcloud secrets versions access latest --secret="$NAME-api-key")"
 worker_key="$(gcloud secrets versions access latest --secret="$NAME-worker-key")"
+# 요청한 적 없는 상품이라 404 가 정상이다. 키가 통하고 DB 까지 닿는다는 뜻이다.
+code="$(curl -sS -o /dev/null -w '%{http_code}' -H "X-API-Key: $api_key" "$BASE/v1/links/0")"
+[[ "$code" == "404" ]] || { echo "키를 넣었는데 $code 가 왔다. 404 여야 한다."; exit 1; }
+
 mkdir -p "$(dirname "$CONFIG")"
 umask 077
 printf 'API_BASE=%s\nAPI_KEY=%s\nWORKER_KEY=%s\nNOTIFY_COMMAND=~/.claude/scripts/tg_send.sh\n' \

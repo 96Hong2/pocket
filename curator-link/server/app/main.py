@@ -75,16 +75,19 @@ class KeyGate:
 
     FastAPI 의 의존성은 본문을 다 읽고 푼 뒤에 돈다. 거기서 키를 보면 키 없는 사람도
     수십 MB 본문을 메모리에 올려 작은 인스턴스를 죽일 수 있다.
+
+    Authorization 헤더는 쓰지 않는다. Cloud Run 앞단이 그 헤더를 구글 인증으로 읽어,
+    우리 서버에 닿기도 전에 401 로 끊을 때가 있다.
     """
 
     def __init__(self, app: ASGIApp, keys: dict[str, str]) -> None:
         self._app = app
-        self._expected = {prefix: f"Bearer {key}".encode() for prefix, key in keys.items()}
+        self._expected = {prefix: key.encode() for prefix, key in keys.items()}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             for prefix, expected in self._expected.items():
-                given = dict(scope["headers"]).get(b"authorization", b"")
+                given = dict(scope["headers"]).get(b"x-api-key", b"")
                 if scope["path"].startswith(prefix) and not hmac.compare_digest(given, expected):
                     refused = JSONResponse({"detail": "API 키를 확인해 주세요."}, 401)
                     await refused(scope, receive, send)

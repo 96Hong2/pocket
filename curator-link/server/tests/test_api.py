@@ -12,8 +12,8 @@ from app.config import Settings
 from app.main import create_app
 
 DATABASE_URL = os.environ["TEST_DATABASE_URL"]
-API = {"Authorization": "Bearer " + "a" * 32}
-WORKER = {"Authorization": "Bearer " + "w" * 32}
+API = {"X-API-Key": "a" * 32}
+WORKER = {"X-API-Key": "w" * 32}
 LINK = "https://curator.29cm.co.kr/short-link/goods/abcd1234"
 
 
