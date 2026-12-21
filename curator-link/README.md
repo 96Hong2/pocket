@@ -25,11 +25,12 @@ curl -X POST "$API_BASE/v1/links" \
 ```
 호출하는 쪽 ─HTTPS→ Cloud Run curator-link ─ Cloud SQL (대기열과 발급된 링크)
                           ↑ 5초마다 확인
-              Mac 의 작업자(launchd) → Aside(29CM 로그인) → 결과 저장 → 텔레그램 알림
+              Mac 의 작업자(launchd) → 전용 크롬(29CM 로그인) → 결과 저장 → 텔레그램 알림
 ```
 
 **서버가 직접 발급하지 않는 까닭**: 29CM 은 브라우저가 아닌 접속을 403 으로 막는다. 그 차단을 속여 넘기지 않고,
-큐레이터 본인이 로그인해 둔 브라우저에서 상품 페이지의 「공유」 버튼을 눌러 발급한다.
+큐레이터 본인이 로그인해 둔 크롬에서 상품 페이지의 「공유」 버튼을 눌러 발급한다.
+크롬은 요청이 있을 때만 화면 없이 떴다가 닫힌다. 사람이 쓰는 크롬과 폴더(`~/.local/share/curator-link/chrome`)가 다르다.
 그래서 **Mac 이 꺼져 있거나 잠들면 요청은 202 로 쌓이고, 다시 켜지면 이어서 발급된다.**
 
 **29CM 큐레이터 약관 때문에 지키는 것**
@@ -40,7 +41,8 @@ curl -X POST "$API_BASE/v1/links" \
 
 ```bash
 ./curator-link/deploy.sh           # 서버. 처음이면 gcloud auth login 먼저
-./curator-link/worker/install.sh   # 발급 작업자. 29CM 에 로그인된 Mac 에서
+./curator-link/worker/install.sh   # 발급 작업자. 구글 크롬이 있는 Mac 에서
+~/.local/share/curator-link/login.sh   # 처음 한 번과 29CM 로그인이 풀렸을 때. 열리는 창에서 본인이 로그인한다
 tail -f ~/.local/state/curator-link/worker.log
 ```
 
