@@ -1,0 +1,45 @@
+# 29CM 제휴 링크 API
+
+29CM 상품 주소를 보내면 큐레이터 계정의 제휴 링크를 돌려준다. 포켓 앱과 코드, 계정, DB 를 나누어 쓴다.
+
+```bash
+source ~/.config/pocket/curator-link.env
+curl -X POST "$API_BASE/v1/links" \
+  -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"url": "https://www.29cm.co.kr/products/1234567"}'
+# {"productId":1234567,"status":"done","link":"https://curator.29cm.co.kr/short-link/goods/…","productName":"…"}
+```
+
+| 응답 | 뜻 |
+| --- | --- |
+| 200 | 발급됨. `link` 를 쓴다 |
+| 202 | 25초 안에 못 끝냄. `GET /v1/links/{productId}` 로 다시 조회한다 |
+| 401 / 422 / 429 | API 키가 틀림 / 29CM 상품 주소가 아님 / 하루 상한 100건을 넘음 |
+| 404 | 29CM 에 없는 상품 |
+| 502 / 503 | 발급 실패 / 29CM 로그인이 풀림. 다시 요청하면 새로 시도한다 |
+
+## 구조
+
+```
+호출하는 쪽 ─HTTPS→ Cloud Run curator-link ─ Cloud SQL (대기열과 발급된 링크)
+                          ↑ 5초마다 확인
+              Mac 의 작업자(launchd) → Aside(29CM 로그인) → 결과 저장 → 텔레그램 알림
+```
+
+**서버가 직접 발급하지 않는 까닭**: 29CM 은 브라우저가 아닌 접속을 403 으로 막는다. 그 차단을 속여 넘기지 않고,
+큐레이터 본인이 로그인해 둔 브라우저에서 상품 페이지의 「공유」 버튼을 눌러 발급한다.
+그래서 **Mac 이 꺼져 있거나 잠들면 요청은 202 로 쌓이고, 다시 켜지면 이어서 발급된다.**
+
+**29CM 큐레이터 약관 때문에 지키는 것**
+- 이용 권한을 남에게 나누어 주면 안 된다(제10조 2항). API 키는 본인만 쓴다.
+- 자동 접속으로 생긴 클릭은 무효 클릭이다(운영정책). 발급한 링크를 프로그램으로 열어 확인하지 않는다.
+
+## 배포와 운영
+
+```bash
+./curator-link/deploy.sh           # 서버. 처음이면 gcloud auth login 먼저
+./curator-link/worker/install.sh   # 발급 작업자. 29CM 에 로그인된 Mac 에서
+tail -f ~/.local/state/curator-link/worker.log
+```
+
+테스트는 실제 PostgreSQL 이 필요하다: `cd curator-link/server && TEST_DATABASE_URL=… uv run pytest`

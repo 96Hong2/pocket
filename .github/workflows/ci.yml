@@ -84,6 +84,35 @@ jobs:
       - run: uv run alembic downgrade base
       - run: uv run alembic upgrade head
 
+  # 포켓과 코드를 나누지 않는 작은 서비스라 따로 돈다. 대기열이 실제 PostgreSQL 잠금에 기대어 있다.
+  curator-link:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: curator-link/server
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check . && uv run ruff format --check . && uv run mypy app
+      - run: uv run pytest -q
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+
   e2e:
     runs-on: ubuntu-latest
     services:
