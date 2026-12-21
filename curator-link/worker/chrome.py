@@ -14,6 +14,7 @@ from pathlib import Path
 BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 VIEWPORT = {"width": 1280, "height": 900, "deviceScaleFactor": 0, "mobile": False}
 PROFILE = Path.home() / ".local/share/curator-link/chrome"
+KEEP_SECONDS = 90 * 24 * 3600
 
 
 class ChromeError(Exception):
@@ -136,6 +137,16 @@ class Chrome:
         if "exceptionDetails" in done:
             raise ChromeError(f"스크립트 오류: {done['exceptionDetails'].get('text')}")
         return done["result"].get("value")
+
+    def keep_cookie(self, domain, name):
+        """쿠키가 정해진 때에 지워지지 않게 보관 기간만 늘린다. 값은 그대로다."""
+        for cookie in self._call("Storage.getCookies")["cookies"]:
+            if cookie["domain"] == domain and cookie["name"] == name:
+                same = ("name", "value", "domain", "path", "secure", "httpOnly", "sameSite")
+                same += ("priority", "sourceScheme", "sourcePort", "partitionKey")
+                kept = {key: cookie[key] for key in same if key in cookie}
+                kept["expires"] = time.time() + KEEP_SECONDS
+                self._call("Storage.setCookies", {"cookies": [kept]})
 
     def _call(self, method, params=None, session=None, timeout=30):
         self._sent += 1

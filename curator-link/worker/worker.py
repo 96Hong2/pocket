@@ -68,7 +68,11 @@ def issue(product_id):
     page = f"https://www.29cm.co.kr/products/{int(product_id)}"
     try:
         with Chrome() as chrome:
-            return chrome.run(page, SCRIPT.read_text())
+            result = chrome.run(page, SCRIPT.read_text())
+            # 1시간짜리 로그인 정보다. 만료된 것이라도 남아 있으면 29CM 이 페이지에서 새것으로 바꿔 준다.
+            # 아예 지워진 채로 페이지를 열었을 때는 로그인이 풀렸다.
+            chrome.keep_cookie(".29cm.co.kr", "access_token")
+            return result
     except Exception as error:  # 무엇이 잘못됐든 상품을 붙든 채 죽지 않는다
         log.warning("크롬으로 발급하지 못함: %s", error or type(error).__name__)
         return None

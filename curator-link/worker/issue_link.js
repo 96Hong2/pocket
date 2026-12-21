@@ -37,7 +37,8 @@
   navigator.clipboard.writeText = async () => {};
 
   share().click();
-  for (let i = 0; i < 40 && !issued; i++) await sleep(250);
+  // 로그인 정보가 만료됐으면 401 이 먼저 온다. 페이지가 새것을 받아 다시 요청하는 동안 기다린다.
+  for (let i = 0; i < 40 && issued?.status !== 200; i++) await sleep(250);
 
   if (!issued) return { error: 'no_response' };
   if (issued.status !== 200) return { error: `http_${issued.status}` };
