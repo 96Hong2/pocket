@@ -32,6 +32,7 @@
 | 왜 그렇게 정했나 | `docs/ADR/` |
 | 무슨 행동 로그를 남기나 | `docs/ANALYTICS.md` |
 | 비밀값 넣는 법 | `docs/SECRETS.md` |
+| 29CM 제휴 링크 API (포켓과 별개 서비스) | `curator-link/README.md` |
 | 디자인 시안 | 레포에 없다. PRD 와 같은 자리에 있다 |
 | 변경 전 자가점검 | `.claude/skills/app-guard` |
 | 앱인토스 사실 확인 | `.claude/skills/ait-docs` |

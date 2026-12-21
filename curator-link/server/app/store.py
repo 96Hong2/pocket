@@ -1,0 +1,173 @@
+"""발급 대기열이자 발급된 링크 보관함.
+
+같은 상품은 29CM 이 늘 같은 링크를 주므로 상품마다 한 줄만 둔다.
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Literal
+
+from psycopg import AsyncConnection, AsyncCursor
+from psycopg.rows import TupleRow, class_row
+from psycopg_pool import AsyncConnectionPool
+
+Conn = AsyncConnection[TupleRow]
+Pool = AsyncConnectionPool[Conn]
+
+Status = Literal["pending", "processing", "done", "failed"]
+
+MAX_ATTEMPTS = 3
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS affiliate_links (
+    product_id   bigint PRIMARY KEY,
+    status       text NOT NULL DEFAULT 'pending'
+                 CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+    product_name text,
+    link         text,
+    error        text,
+    attempts     integer NOT NULL DEFAULT 0,
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    claimed_at   timestamptz,
+    finished_at  timestamptz,
+    CHECK (status <> 'done' OR link IS NOT NULL)
+)
+"""
+
+_COLUMNS = "product_id, status, product_name, link, error"
+
+
+class DailyLimitExceededError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class LinkRow:
+    product_id: int
+    status: Status
+    product_name: str | None
+    link: str | None
+    error: str | None
+
+
+class LinkStore:
+    def __init__(self, pool: Pool) -> None:
+        self._pool = pool
+
+    @asynccontextmanager
+    async def _rows(self) -> AsyncIterator[tuple[Conn, AsyncCursor[LinkRow]]]:
+        async with (
+            self._pool.connection() as conn,
+            conn.cursor(row_factory=class_row(LinkRow)) as cursor,
+        ):
+            yield conn, cursor
+
+    async def create_schema(self) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(_SCHEMA)
+
+    async def get(self, product_id: int) -> LinkRow | None:
+        async with self._rows() as (conn, c):
+            await c.execute(
+                f"SELECT {_COLUMNS} FROM affiliate_links WHERE product_id = %s", (product_id,)
+            )
+            return await c.fetchone()
+
+    async def request(self, product_id: int, daily_limit: int) -> LinkRow:
+        """이미 있으면 그대로 돌려주고, 없거나 지난번에 실패했으면 발급 대기로 넣는다."""
+        async with self._rows() as (conn, c):
+            # 상한 계산과 추가 사이에 다른 요청이 끼어들지 못하게 한 줄로 세운다.
+            await c.execute("SELECT pg_advisory_xact_lock(29)")
+            await c.execute(
+                f"SELECT {_COLUMNS} FROM affiliate_links WHERE product_id = %s", (product_id,)
+            )
+            row = await c.fetchone()
+            if row and row.status != "failed":
+                return row
+            counted = await conn.execute(
+                "SELECT count(*) FROM affiliate_links"
+                " WHERE requested_at > now() - interval '24 hours'"
+            )
+            counted_row = await counted.fetchone()
+            if counted_row and counted_row[0] >= daily_limit:
+                raise DailyLimitExceededError
+            await c.execute(
+                f"""
+                INSERT INTO affiliate_links (product_id) VALUES (%s)
+                ON CONFLICT (product_id) DO UPDATE
+                    SET status = 'pending', error = NULL, attempts = 0,
+                        requested_at = now(), claimed_at = NULL, finished_at = NULL
+                RETURNING {_COLUMNS}
+                """,
+                (product_id,),
+            )
+            created = await c.fetchone()
+            assert created is not None
+            return created
+
+    async def claim(self) -> int | None:
+        """가장 오래 기다린 상품 하나를 작업자에게 넘긴다.
+
+        작업자가 도중에 죽어 3분 넘게 묶인 것도 다시 넘기되, 횟수를 다 쓰면 실패로 닫는다.
+        """
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                """
+                UPDATE affiliate_links
+                SET status = 'failed', error = 'worker_timeout', finished_at = now()
+                WHERE status = 'processing' AND attempts >= %s
+                  AND claimed_at < now() - interval '3 minutes'
+                """,
+                (MAX_ATTEMPTS,),
+            )
+            result = await conn.execute(
+                """
+                UPDATE affiliate_links
+                SET status = 'processing', claimed_at = now(), attempts = attempts + 1
+                WHERE product_id = (
+                    SELECT product_id FROM affiliate_links
+                    WHERE status = 'pending'
+                       OR (status = 'processing' AND claimed_at < now() - interval '3 minutes')
+                    ORDER BY requested_at
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                )
+                RETURNING product_id
+                """
+            )
+            row = await result.fetchone()
+            return row[0] if row else None
+
+    async def complete(
+        self, product_id: int, link: str, product_name: str | None
+    ) -> LinkRow | None:
+        async with self._rows() as (conn, c):
+            await c.execute(
+                f"""
+                UPDATE affiliate_links
+                SET status = 'done', link = %s, product_name = %s, error = NULL, finished_at = now()
+                WHERE product_id = %s
+                RETURNING {_COLUMNS}
+                """,
+                (link, product_name, product_id),
+            )
+            return await c.fetchone()
+
+    async def fail(self, product_id: int, error: str, retryable: bool) -> LinkRow | None:
+        """일시적인 실패는 정한 횟수까지 다시 대기로 돌린다.
+
+        이미 발급된 링크는 실패로 덮지 않는다.
+        """
+        async with self._rows() as (conn, c):
+            await c.execute(
+                f"""
+                UPDATE affiliate_links
+                SET status = CASE WHEN %s AND attempts < %s THEN 'pending' ELSE 'failed' END,
+                    error = %s, finished_at = now()
+                WHERE product_id = %s AND status <> 'done'
+                RETURNING {_COLUMNS}
+                """,
+                (retryable, MAX_ATTEMPTS, error, product_id),
+            )
+            return await c.fetchone()
