@@ -5,19 +5,17 @@
 """
 
 import asyncio
-import hmac
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings
+from app.gate import Gate
 from app.product_url import parse_product_id
 from app.store import DailyLimitExceededError, LinkRow, LinkStore, Pool
 
@@ -70,31 +68,6 @@ def _present(row: LinkRow, response: Response) -> LinkResponse:
     )
 
 
-class KeyGate:
-    """경로 앞머리마다 정해 둔 키를 본문보다 먼저 확인한다.
-
-    FastAPI 의 의존성은 본문을 다 읽고 푼 뒤에 돈다. 거기서 키를 보면 키 없는 사람도
-    수십 MB 본문을 메모리에 올려 작은 인스턴스를 죽일 수 있다.
-
-    Authorization 헤더는 쓰지 않는다. Cloud Run 앞단이 그 헤더를 구글 인증으로 읽어,
-    우리 서버에 닿기도 전에 401 로 끊을 때가 있다.
-    """
-
-    def __init__(self, app: ASGIApp, keys: dict[str, str]) -> None:
-        self._app = app
-        self._expected = {prefix: key.encode() for prefix, key in keys.items()}
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
-            for prefix, expected in self._expected.items():
-                given = dict(scope["headers"]).get(b"x-api-key", b"")
-                if scope["path"].startswith(prefix) and not hmac.compare_digest(given, expected):
-                    refused = JSONResponse({"detail": "API 키를 확인해 주세요."}, 401)
-                    await refused(scope, receive, send)
-                    return
-        await self._app(scope, receive, send)
-
-
 def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -108,7 +81,12 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(
         title="curator-link", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
-    app.add_middleware(KeyGate, keys={"/v1/": settings.api_key, "/worker/": settings.worker_key})
+    app.add_middleware(
+        Gate,
+        api_keys={**settings.client_keys, "owner": settings.api_key},
+        worker_key=settings.worker_key,
+        per_minute=settings.requests_per_minute,
+    )
 
     def store(request: Request) -> LinkStore:
         found: LinkStore = request.app.state.store
@@ -121,8 +99,11 @@ def create_app(settings: Settings) -> FastAPI:
         return {"status": "ok"}
 
     @app.post("/v1/links")
-    async def create_link(body: LinkRequest, response: Response, links: Store) -> LinkResponse:
+    async def create_link(
+        body: LinkRequest, request: Request, response: Response, links: Store
+    ) -> LinkResponse:
         product_id = parse_product_id(body.url)
+        request.state.product_id = product_id  # 요청 기록에 남긴다
         if product_id is None:
             raise HTTPException(
                 422, "29CM 상품 주소를 넣어 주세요. 예: https://www.29cm.co.kr/products/1234567"

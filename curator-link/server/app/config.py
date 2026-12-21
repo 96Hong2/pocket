@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
@@ -6,8 +8,12 @@ class Settings(BaseSettings):
     database_url: str
     # 링크를 요청하는 쪽의 키와 발급 작업자의 키를 나눈다. 한쪽이 새도 다른 쪽 일은 못 한다.
     api_key: str = Field(min_length=32)
+    # 쓰는 곳마다 따로 준 키. {"이름": "키"}. 기록에 이름이 남고 한 곳만 골라 차단한다(keys.sh).
+    client_keys: dict[str, Annotated[str, Field(min_length=32)]] = {}
     worker_key: str = Field(min_length=32)
     # 새로 발급하는 상품 수의 24시간 상한. 키가 새도 29CM 계정에 요청이 쏟아지지 않게 한다.
     daily_limit: int = 100
+    # 키 하나가 1분에 부를 수 있는 횟수. 한 곳이 몰아쳐 발급 작업자까지 밀려나지 않게 한다.
+    requests_per_minute: int = 30
     # 발급이 끝나기를 기다렸다가 바로 답하는 시간. 넘기면 202 를 주고 나중에 조회하게 한다.
     wait_seconds: float = 25.0

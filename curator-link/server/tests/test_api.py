@@ -1,6 +1,7 @@
 """실제 PostgreSQL 에 붙여 요청부터 발급까지의 흐름을 본다. TEST_DATABASE_URL 이 필요하다."""
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 
@@ -14,6 +15,7 @@ from app.main import create_app
 DATABASE_URL = os.environ["TEST_DATABASE_URL"]
 API = {"X-API-Key": "a" * 32}
 WORKER = {"X-API-Key": "w" * 32}
+CLIENT = {"X-API-Key": "c" * 32}
 LINK = "https://curator.29cm.co.kr/short-link/goods/abcd1234"
 
 
@@ -29,8 +31,10 @@ async def client() -> AsyncIterator[AsyncClient]:
         Settings(
             database_url=DATABASE_URL,
             api_key="a" * 32,
+            client_keys={"blog": "c" * 32},
             worker_key="w" * 32,
             daily_limit=3,
+            requests_per_minute=20,
             wait_seconds=0,
         )
     )
@@ -78,6 +82,62 @@ async def test_키가_없으면_본문을_읽지_않는다(client: AsyncClient) 
     for path in ("/v1/links", "/worker/claim"):
         assert (await client.post(path, content=body())).status_code == 401
     assert read == 0
+
+
+async def test_따로_준_키도_링크_요청만_할_수_있다(client: AsyncClient) -> None:
+    assert (await client.post("/v1/links", json=page(1), headers=CLIENT)).status_code == 202
+    assert (await client.post("/worker/claim", headers=CLIENT)).status_code == 401
+
+
+async def test_키_없이_열리는_곳은_health_뿐이다(client: AsyncClient) -> None:
+    assert (await client.get("/health")).status_code == 200
+    for path in ("/", "/.env", "/docs", "/openapi.json", "//v1/links/1", "/health/", "/worker"):
+        assert (await client.get(path)).status_code == 401, path
+
+
+async def test_키가_있어도_큰_본문은_끝까지_읽지_않는다(client: AsyncClient) -> None:
+    read = 0
+
+    async def body() -> AsyncIterator[bytes]:
+        nonlocal read
+        for _ in range(100):
+            read += 1
+            yield b"x" * 5_000
+
+    assert (await client.post("/v1/links", content=body(), headers=API)).status_code == 413
+    assert read == 2
+
+
+async def test_한_키가_몰아쳐도_다른_키와_작업자는_그대로_쓴다(client: AsyncClient) -> None:
+    codes = [(await client.get("/v1/links/1", headers=CLIENT)).status_code for _ in range(21)]
+    assert codes == [404] * 20 + [429]
+    refused = await client.get("/v1/links/1", headers=CLIENT)
+    assert 0 < int(refused.headers["Retry-After"]) <= 61
+    assert (await client.get("/v1/links/1", headers=API)).status_code == 404
+    for _ in range(30):
+        assert (await client.post("/worker/claim", headers=WORKER)).status_code == 200
+
+
+async def test_요청마다_누가_무엇을_했는지_남기고_키는_남기지_않는다(
+    client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="curator-link.request")
+    proxy = {"X-Forwarded-For": "1.1.1.1, 203.0.113.7", "User-Agent": "줄\n바꿈".encode()}
+    await client.post("/v1/links", json=page(7), headers=CLIENT | proxy)  # type: ignore[arg-type]
+    await client.get("/v1/links/7?key=in-query", headers={"X-API-Key": "leaked-guess"})
+    await client.get("/.env")
+    await client.post("/worker/claim", headers=WORKER)
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "curator-link.request"]
+    seen = [json.loads(line) for line in lines]
+    assert [(s["caller"], s["blocked"], s["status"], s["severity"]) for s in seen] == [
+        ("blog", None, 202, "INFO"),
+        (None, "wrong_key", 401, "WARNING"),
+        (None, "no_key", 401, "WARNING"),
+    ]
+    assert (seen[0]["productId"], seen[0]["ip"]) == (7, "203.0.113.7")
+    assert all("\n" not in line for line in lines)
+    assert not any(s in "".join(lines) for s in ("c" * 32, "leaked-guess", "in-query"))
 
 
 async def test_작업자가_돌려놓은_상품은_횟수를_쓰지_않고_다시_나온다(
