@@ -6,6 +6,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal
 
 from psycopg import AsyncConnection, AsyncCursor
@@ -83,8 +84,15 @@ class LinkStore:
             )
             return await c.fetchone()
 
-    async def request(self, product_id: int, daily_limit: int) -> LinkRow:
-        """이미 있으면 그대로 돌려주고, 없거나 지난번에 실패했으면 발급 대기로 넣는다."""
+    async def request(
+        self, product_id: int, daily_limit: int | None, counted_since: datetime | None = None
+    ) -> LinkRow:
+        """이미 있으면 그대로 돌려주고, 없거나 지난번에 실패했으면 발급 대기로 넣는다.
+
+        daily_limit 이 None 이면 상한을 걸지 않고 요청도 상한 집계에 남기지 않는다.
+        나중에 해제 설정을 지워도 풀어 둔 동안의 발급이 다시 세지지 않게 하려는 것이다.
+        counted_since 전의 요청은 상한에 세지 않는다.
+        """
         async with self._rows() as (conn, c):
             # 상한 계산과 추가 사이에 다른 요청이 끼어들지 못하게 한 줄로 세운다.
             await c.execute("SELECT pg_advisory_xact_lock(29)")
@@ -97,11 +105,17 @@ class LinkStore:
             await conn.execute(
                 "DELETE FROM issue_requests WHERE requested_at < now() - interval '24 hours'"
             )
-            counted = await conn.execute("SELECT count(*) FROM issue_requests")
-            counted_row = await counted.fetchone()
-            if counted_row and counted_row[0] >= daily_limit:
-                raise DailyLimitExceededError
-            await conn.execute("INSERT INTO issue_requests (product_id) VALUES (%s)", (product_id,))
+            if daily_limit is not None:
+                counted = await conn.execute(
+                    "SELECT count(*) FROM issue_requests WHERE requested_at >= %s",
+                    (counted_since or datetime.min.replace(tzinfo=UTC),),
+                )
+                counted_row = await counted.fetchone()
+                if counted_row and counted_row[0] >= daily_limit:
+                    raise DailyLimitExceededError
+                await conn.execute(
+                    "INSERT INTO issue_requests (product_id) VALUES (%s)", (product_id,)
+                )
             await c.execute(
                 f"""
                 INSERT INTO affiliate_links (product_id) VALUES (%s)

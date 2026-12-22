@@ -4,6 +4,9 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import psycopg
 import pytest
@@ -24,25 +27,30 @@ def page(product_id: int) -> dict[str, str]:
     return {"url": f"https://www.29cm.co.kr/products/{product_id}"}
 
 
-@pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    async with await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True) as conn:
-        await conn.execute("DROP TABLE IF EXISTS affiliate_links, issue_requests")
-    app = create_app(
-        Settings(
-            database_url=DATABASE_URL,
-            api_key="a" * 32,
-            client_keys={"blog": "c" * 32},
-            worker_key="w" * 32,
-            daily_limit=3,
-            requests_per_minute=20,
-            wait_seconds=0,
-        )
+@asynccontextmanager
+async def serve(**overrides: Any) -> AsyncIterator[AsyncClient]:
+    settings = Settings(
+        database_url=DATABASE_URL,
+        api_key="a" * 32,
+        client_keys={"blog": "c" * 32},
+        worker_key="w" * 32,
+        daily_limit=3,
+        requests_per_minute=20,
+        wait_seconds=0,
     )
+    app = create_app(settings.model_copy(update=overrides))
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as http,
     ):
+        yield http
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    async with await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True) as conn:
+        await conn.execute("DROP TABLE IF EXISTS affiliate_links, issue_requests")
+    async with serve() as http:
         yield http
 
 
@@ -189,6 +197,24 @@ async def test_실패한_상품을_되풀이해_요청해도_상한에_걸린다
             gone = {"error": "product_not_found"}
             await client.post("/worker/links/1/result", json=gone, headers=WORKER)
     assert codes == [202, 202, 202, 429]
+
+
+async def ask(http: AsyncClient, ids: range) -> list[int]:
+    return [(await http.post("/v1/links", json=page(i), headers=API)).status_code for i in ids]
+
+
+async def test_한도를_풀어_둔_동안의_발급은_해제_설정을_지운_뒤에도_세지_않는다(
+    client: AsyncClient,
+) -> None:
+    async with serve(daily_limit_off_until=datetime.now(UTC) + timedelta(hours=1)) as off:
+        assert await ask(off, range(1, 6)) == [202] * 5
+    assert await ask(client, range(6, 10)) == [202, 202, 202, 429]
+
+
+async def test_해제_기한_전의_발급은_기한이_지난_뒤_세지_않는다(client: AsyncClient) -> None:
+    assert await ask(client, range(1, 5)) == [202, 202, 202, 429]
+    async with serve(daily_limit_off_until=datetime.now(UTC)) as back:
+        assert await ask(back, range(5, 9)) == [202, 202, 202, 429]
 
 
 async def test_제휴_링크가_아닌_주소는_성공으로_받지_않는다(client: AsyncClient) -> None:

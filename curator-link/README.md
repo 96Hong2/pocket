@@ -16,7 +16,7 @@ curl -X POST "$API_BASE/v1/links" \
 | 202 | 25초 안에 못 끝냄. `GET /v1/links/{productId}` 로 다시 조회한다 |
 | 401 / 422 | API 키가 틀림 / 29CM 상품 주소가 아님 |
 | 413 | 요청 본문이 8KB 를 넘음 |
-| 429 | 키 하나로 1분에 30번 넘게 부름, 또는 24시간에 새 상품 100건을 넘음 |
+| 429 | 키 하나로 1분에 30번 넘게 부름, 또는 24시간에 새 상품 500건을 넘음 |
 | 404 | 29CM 에 없는 상품 |
 | 502 / 503 | 발급 실패 / 29CM 로그인이 풀림. 다시 요청하면 새로 시도한다 |
 
@@ -44,6 +44,10 @@ curl -X POST "$API_BASE/v1/links" \
 ./curator-link/worker/install.sh   # 발급 작업자. 구글 크롬이 있는 Mac 에서
 ~/.local/share/curator-link/login.sh   # 처음 한 번과 29CM 로그인이 풀렸을 때. 열리는 창에서 본인이 로그인한다
 tail -f ~/.local/state/curator-link/worker.log
+
+# 하루 발급 한도를 정한 시각까지 푼다. 그 시각까지 발급한 건은 한도에 세지 않는다. 지나면 저절로 돌아온다
+gcloud run services update curator-link --region asia-northeast3 \
+  --update-env-vars DAILY_LIMIT_OFF_UNTIL=2026-12-23T00:00:00+09:00
 ```
 
 ## 키와 요청 기록

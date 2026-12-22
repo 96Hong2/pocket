@@ -8,6 +8,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -108,8 +109,10 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(
                 422, "29CM 상품 주소를 넣어 주세요. 예: https://www.29cm.co.kr/products/1234567"
             )
+        off_until = settings.daily_limit_off_until
+        limit = None if off_until and datetime.now(UTC) < off_until else settings.daily_limit
         try:
-            row = await links.request(product_id, settings.daily_limit)
+            row = await links.request(product_id, limit, counted_since=off_until)
         except DailyLimitExceededError:
             raise HTTPException(
                 429, f"하루에 새로 발급할 수 있는 {settings.daily_limit}건을 넘었습니다."
