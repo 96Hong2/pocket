@@ -89,7 +89,9 @@ class LinkStore:
     ) -> LinkRow:
         """이미 있으면 그대로 돌려주고, 없거나 지난번에 실패했으면 발급 대기로 넣는다.
 
-        daily_limit 이 None 이면 상한을 걸지 않는다. counted_since 전의 요청은 상한에 세지 않는다.
+        daily_limit 이 None 이면 상한을 걸지 않고 요청도 상한 집계에 남기지 않는다.
+        나중에 해제 설정을 지워도 풀어 둔 동안의 발급이 다시 세지지 않게 하려는 것이다.
+        counted_since 전의 요청은 상한에 세지 않는다.
         """
         async with self._rows() as (conn, c):
             # 상한 계산과 추가 사이에 다른 요청이 끼어들지 못하게 한 줄로 세운다.
@@ -111,7 +113,9 @@ class LinkStore:
                 counted_row = await counted.fetchone()
                 if counted_row and counted_row[0] >= daily_limit:
                     raise DailyLimitExceededError
-            await conn.execute("INSERT INTO issue_requests (product_id) VALUES (%s)", (product_id,))
+                await conn.execute(
+                    "INSERT INTO issue_requests (product_id) VALUES (%s)", (product_id,)
+                )
             await c.execute(
                 f"""
                 INSERT INTO affiliate_links (product_id) VALUES (%s)

@@ -199,16 +199,22 @@ async def test_실패한_상품을_되풀이해_요청해도_상한에_걸린다
     assert codes == [202, 202, 202, 429]
 
 
-async def test_한도를_풀어_둔_동안은_막지_않고_그동안_발급한_건은_세지_않는다(
+async def ask(http: AsyncClient, ids: range) -> list[int]:
+    return [(await http.post("/v1/links", json=page(i), headers=API)).status_code for i in ids]
+
+
+async def test_한도를_풀어_둔_동안의_발급은_해제_설정을_지운_뒤에도_세지_않는다(
     client: AsyncClient,
 ) -> None:
-    async def ask(http: AsyncClient, ids: range) -> list[int]:
-        return [(await http.post("/v1/links", json=page(i), headers=API)).status_code for i in ids]
-
     async with serve(daily_limit_off_until=datetime.now(UTC) + timedelta(hours=1)) as off:
         assert await ask(off, range(1, 6)) == [202] * 5
+    assert await ask(client, range(6, 10)) == [202, 202, 202, 429]
+
+
+async def test_해제_기한_전의_발급은_기한이_지난_뒤_세지_않는다(client: AsyncClient) -> None:
+    assert await ask(client, range(1, 5)) == [202, 202, 202, 429]
     async with serve(daily_limit_off_until=datetime.now(UTC)) as back:
-        assert await ask(back, range(6, 10)) == [202, 202, 202, 429]
+        assert await ask(back, range(5, 9)) == [202, 202, 202, 429]
 
 
 async def test_제휴_링크가_아닌_주소는_성공으로_받지_않는다(client: AsyncClient) -> None:

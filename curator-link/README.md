@@ -45,7 +45,7 @@ curl -X POST "$API_BASE/v1/links" \
 ~/.local/share/curator-link/login.sh   # 처음 한 번과 29CM 로그인이 풀렸을 때. 열리는 창에서 본인이 로그인한다
 tail -f ~/.local/state/curator-link/worker.log
 
-# 하루 발급 한도를 정한 시각까지 푼다. 그 시각까지 발급한 건은 한도에 세지 않는다
+# 하루 발급 한도를 정한 시각까지 푼다. 그 시각까지 발급한 건은 한도에 세지 않는다. 지나면 저절로 돌아온다
 gcloud run services update curator-link --region asia-northeast3 \
   --update-env-vars DAILY_LIMIT_OFF_UNTIL=2026-12-23T00:00:00+09:00
 ```

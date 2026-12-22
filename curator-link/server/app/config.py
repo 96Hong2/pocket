@@ -1,10 +1,13 @@
 from typing import Annotated
 
 from pydantic import AwareDatetime, Field
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    # 값을 빈 칸으로 두면 설정하지 않은 것으로 본다. 해제 기한을 빈 값으로 지워도 서버가 뜬다.
+    model_config = SettingsConfigDict(env_ignore_empty=True)
+
     database_url: str
     # 링크를 요청하는 쪽의 키와 발급 작업자의 키를 나눈다. 한쪽이 새도 다른 쪽 일은 못 한다.
     api_key: str = Field(min_length=32)
