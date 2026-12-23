@@ -14,8 +14,9 @@ class Settings(BaseSettings):
     # 쓰는 곳마다 따로 준 키. {"이름": "키"}. 기록에 이름이 남고 한 곳만 골라 차단한다(keys.sh).
     client_keys: dict[str, Annotated[str, Field(min_length=32)]] = {}
     worker_key: str = Field(min_length=32)
-    # 새로 발급하는 상품 수의 24시간 상한. 키가 새도 29CM 계정에 요청이 쏟아지지 않게 한다.
-    daily_limit: int = 500
+    # 새로 발급하는 상품 수의 24시간 상한. 비워 두면 걸지 않는다.
+    # 걸어 두면 키가 새도 29CM 계정에 요청이 쏟아지지 않는다.
+    daily_limit: int | None = None
     # 이 시각 전까지는 상한을 걸지 않고, 그때까지 발급한 건은 상한에 세지 않는다.
     # 하루만 풀 때 쓴다. 예: 2026-12-23T00:00:00+09:00
     daily_limit_off_until: AwareDatetime | None = None

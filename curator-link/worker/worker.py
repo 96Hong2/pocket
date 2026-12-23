@@ -25,6 +25,14 @@ POLL_SECONDS = 5
 MAX_BACKOFF_SECONDS = 120
 CHROME_CHECK_SECONDS = 30
 LOGIN_GRACE_CHECKS = 10
+# 발급 결과 알림은 모아 두었다가, 처음 쌓인 뒤 이 시간이 지나면 한 메시지로 보낸다.
+# 작업자가 다시 떠도 잃지 않게 파일에 둔다.
+NOTICE_BATCH_SECONDS = 20 * 60
+NOTICES = Path.home() / ".local/state/curator-link/notices.json"
+# 텔레그램 메시지 한 개의 상한(4096자)보다 적게 잡는다. 넘으면 목록을 파일로 붙인다.
+MESSAGE_LIMIT = 3500
+# 사람이 바로 손써야 하는 실패. 묶음을 기다리지 않고 알리되, 같은 경고는 묶음 간격에 한 번만 보낸다.
+URGENT_ERRORS = {"login_required", "http_401"}
 
 FAILURE_TEXT = {
     "product_not_found": "29CM 에 없는 상품입니다.",
@@ -118,27 +126,101 @@ def wait_for_chrome(config):
     log.info("크롬이 다시 응답함")
 
 
-def notify(config, text):
+def notify(config, text, attachment=None):
+    """보냈으면 True. 알림 명령이 없으면 보낸 것으로 친다."""
     command = os.path.expanduser(config.get("NOTIFY_COMMAND", ""))
     if not command:
-        return
+        return True
+    args = [command, text] + ([str(attachment)] if attachment else [])
     for _ in range(3):
         try:
-            sent = subprocess.run([command, text], capture_output=True, text=True, timeout=30)
-            if "msg ok" in sent.stdout:
-                return
+            sent = subprocess.run(args, capture_output=True, text=True, timeout=60)
+            if "msg ok" in sent.stdout and (not attachment or "file ok" in sent.stdout):
+                return True
         except (OSError, subprocess.TimeoutExpired):
             pass
         time.sleep(5)
     log.error("알림을 보내지 못함")
+    return False
 
 
-def message_for(product_id, row, error):
-    page = f"https://www.29cm.co.kr/products/{product_id}"
+def notice_for(product_id, row, error):
+    """묶음 알림에 들어갈 한 건."""
     if row["status"] == "done":
-        return f"🔗 29CM 제휴 링크 발급\n\n{row['productName'] or product_id}\n{row['link']}\n\n상품: {page}"
+        return {"ok": True, "text": f"{row['productName'] or product_id}\n{row['link']}"}
     reason = FAILURE_TEXT.get(error, f"세 번 시도했지만 받지 못했습니다({error}).")
-    return f"⚠️ 29CM 제휴 링크 발급 실패\n\n{reason}\n\n상품: {page}"
+    return {"ok": False, "text": f"{reason}\nhttps://www.29cm.co.kr/products/{product_id}"}
+
+
+def read_notices():
+    try:
+        return json.loads(NOTICES.read_text())
+    except FileNotFoundError:
+        return {"since": None, "items": []}
+    except ValueError:
+        log.error("모아 둔 알림 파일이 깨져 새로 시작함")
+        return {"since": None, "items": []}
+
+
+def write_notices(notices):
+    NOTICES.parent.mkdir(parents=True, exist_ok=True)
+    temporary = NOTICES.with_suffix(".tmp")
+    temporary.write_text(json.dumps(notices, ensure_ascii=False))
+    temporary.replace(NOTICES)
+
+
+def save_notice(notice):
+    notices = read_notices()
+    notices["since"] = notices["since"] or time.time()
+    notices["items"].append(dict(notice, at=time.time()))
+    write_notices(notices)
+
+
+def batch_message(items):
+    done = [i for i in items if i["ok"]]
+    failed = [i for i in items if not i["ok"]]
+    start, end = (time.strftime("%H:%M", time.localtime(i["at"])) for i in (items[0], items[-1]))
+    head = f"🔗 29CM 제휴 링크 {len(done)}건 발급" + (f", {len(failed)}건 실패" if failed else "")
+    head += f" ({start})" if start == end else f" ({start} ~ {end})"
+    body = "\n\n".join(i["text"] for i in done)
+    if failed:
+        body += ("\n\n" if body else "") + "⚠️ 발급 실패\n\n" + "\n\n".join(i["text"] for i in failed)
+    return head, body
+
+
+def flush_notices(config):
+    """모아 둔 알림이 묶음 간격만큼 묵었으면 한 메시지로 보낸다."""
+    notices = read_notices()
+    if not notices["items"] or time.time() - notices["since"] < NOTICE_BATCH_SECONDS:
+        return
+    head, body = batch_message(notices["items"])
+    attachment = None
+    if len(head) + len(body) + 2 <= MESSAGE_LIMIT:
+        text = f"{head}\n\n{body}"
+    else:
+        attachment = NOTICES.with_name(time.strftime("29CM 제휴 링크 %m%d %H%M.txt"))
+        attachment.write_text(body + "\n")
+        text = f"{head}\n\n목록이 길어 파일로 붙였습니다."
+    sent = notify(config, text, attachment)
+    if attachment:
+        attachment.unlink(missing_ok=True)
+    if sent:
+        NOTICES.unlink(missing_ok=True)
+    else:
+        # 텔레그램이 안 되면 매 바퀴 붙잡지 않고 다음 묶음 간격에 다시 보낸다.
+        notices["since"] = time.time()
+        write_notices(notices)
+
+
+last_warning = {}
+
+
+def warn_now(config, error):
+    """로그인이 풀린 것처럼 사람이 손써야 하는 실패는 묶지 않고 바로 알린다."""
+    if time.time() - last_warning.get(error, 0) < NOTICE_BATCH_SECONDS:
+        return
+    last_warning[error] = time.time()
+    notify(config, f"⚠️ 29CM 제휴 링크 발급 실패\n\n{FAILURE_TEXT[error]}")
 
 
 def work_once(config):
@@ -160,7 +242,10 @@ def work_once(config):
     log.info("상품 %s: %s %s", product_id, row["status"], result.get("error", ""))
     # 서버가 결과를 받아 적은 다음에 알린다. 다시 시도할 실패(pending)는 알리지 않는다.
     if row["status"] in ("done", "failed"):
-        notify(config, message_for(product_id, row, result.get("error")))
+        error = result.get("error")
+        save_notice(notice_for(product_id, row, error))
+        if row["status"] == "failed" and error in URGENT_ERRORS:
+            warn_now(config, error)
     return True
 
 
@@ -174,6 +259,7 @@ def main():
     while True:
         try:
             worked = work_once(config)
+            flush_notices(config)
             backoff = POLL_SECONDS
             if not worked:
                 time.sleep(POLL_SECONDS)
