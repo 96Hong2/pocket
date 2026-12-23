@@ -9,10 +9,13 @@
   const loggedIn = () =>
     [...document.querySelectorAll('button, a')].some((b) => b.innerText?.trim() === '로그아웃');
   const missing = () => says('방문하시려는 주소의 페이지가 삭제되었거나');
+  const discontinued = () => location.pathname === '/product-discontinued';
   const blocked = () => says('you have been blocked');
 
-  for (let i = 0; i < 60 && !missing() && !blocked() && !(share() && loggedIn()); i++) await sleep(250);
+  const settled = () => discontinued() || missing() || blocked() || (share() && loggedIn());
+  for (let i = 0; i < 60 && !settled(); i++) await sleep(250);
   if (blocked()) return { error: 'blocked' };
+  if (discontinued()) return { error: 'product_discontinued' };
   if (missing()) return { error: 'product_not_found' };
   // 버튼도 없으면 로그인이 풀린 것이 아니라 화면이 덜 그려졌거나 바뀐 것이다. 이쪽은 다시 시도한다.
   if (!share()) return { error: 'share_button_missing' };

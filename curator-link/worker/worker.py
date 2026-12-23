@@ -19,11 +19,19 @@ from pathlib import Path
 from chrome import Chrome
 
 CONFIG = Path.home() / ".config/pocket/curator-link.env"
-SCRIPT = Path(__file__).with_name("issue_link.js")
+DIRECT_SCRIPT = Path(__file__).with_name("issue_direct.js")
+BUTTON_SCRIPT = Path(__file__).with_name("issue_link.js")
+# 링크 발급 API 는 29CM 페이지 안에서만 불린다. 그릴 것이 없는 주소를 열어 둔다.
+LIGHT_PAGE = "https://www.29cm.co.kr/robots.txt"
 POLL_SECONDS = 5
 # 요청은 몰려서 온다. 한 건을 처리한 뒤 얼마 동안은 자주 확인해 다음 요청이 기다리지 않게 한다.
 BUSY_POLL_SECONDS = 0.5
 BUSY_SECONDS = 60
+# 발급을 시작하는 간격. 29CM 계정에 요청이 쏟아지지 않게 하고, 이어서 부르는 쪽이
+# 서버의 분당 상한(키마다 30회)에 걸리지 않게 한다.
+ISSUE_INTERVAL_SECONDS = 2.1
+# 요청이 끊기면 크롬을 닫는다. login.sh 가 이 크롬이 닫히기를 20초까지 기다린다.
+CHROME_IDLE_SECONDS = 15
 # 서버나 네트워크가 끊겼을 때 이 간격까지 늘려 가며 다시 붙는다.
 MAX_BACKOFF_SECONDS = 120
 CHROME_CHECK_SECONDS = 30
@@ -39,6 +47,7 @@ URGENT_ERRORS = {"login_required", "http_401"}
 
 FAILURE_TEXT = {
     "product_not_found": "29CM 에 없는 상품입니다.",
+    "product_discontinued": "판매가 끝난 상품입니다.",
     "login_required": "29CM 로그인이 풀렸습니다. Mac 터미널에서 ~/.local/share/curator-link/login.sh 를 실행해 "
     "열리는 크롬 창에서 로그인한 뒤, 링크를 다시 요청해 주세요.",
     "not_curator": "전용 크롬에 로그인된 29CM 계정이 큐레이터가 아닙니다.",
@@ -74,19 +83,66 @@ def call(config, path, body=None):
     return json.loads(body) if body else None
 
 
-def issue(product_id):
-    """전용 크롬으로 상품 페이지를 열어 링크를 발급받는다. 크롬이 뜨지 않거나 답하지 않으면 None."""
-    page = f"https://www.29cm.co.kr/products/{int(product_id)}"
+browser = None  # 요청이 이어지는 동안 켜 두는 전용 크롬
+
+
+def close_browser():
+    global browser
+    if not browser:
+        return
+    # 닫는 도중에 멈추라는 신호로 끊기면 새로 받은 로그인 정보를 잃는다. 다 닫은 뒤에 받는다.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
-        with Chrome() as chrome:
-            result = chrome.run(page, SCRIPT.read_text())
-            # 1시간짜리 로그인 정보다. 만료된 것이라도 남아 있으면 29CM 이 페이지에서 새것으로 바꿔 준다.
-            # 아예 지워진 채로 페이지를 열었을 때는 로그인이 풀렸다.
-            chrome.keep_cookie(".29cm.co.kr", "access_token")
-            return result
-    except Exception as error:  # 무엇이 잘못됐든 상품을 붙든 채 죽지 않는다
-        log.warning("크롬으로 발급하지 못함: %s", error or type(error).__name__)
-        return None
+        closing, browser = browser, None
+        try:
+            keep_login(closing)
+        except Exception as error:
+            log.warning("로그인 정보의 보관 기간을 늘리지 못함: %s", error)
+        closing.close()
+    except Exception:
+        log.exception("전용 크롬을 닫지 못함")
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+
+
+def issue(product_id):
+    """전용 크롬으로 링크를 발급받는다. 크롬이 뜨지 않거나 답하지 않으면 None."""
+    global browser
+    while True:
+        reused = browser is not None
+        try:
+            if not reused:
+                starting = Chrome()
+                starting.start()
+                browser = starting
+            result = issue_in(browser, int(product_id))
+        except Exception as error:  # 무엇이 잘못됐든 상품을 붙든 채 죽지 않는다
+            log.warning("크롬으로 발급하지 못함: %s", error or type(error).__name__)
+            close_browser()
+            if reused:  # 켜 둔 사이에 크롬이 죽었을 수 있다. 새로 띄워 한 번 더 한다
+                continue
+            return None
+        if result.get("error") in URGENT_ERRORS:
+            close_browser()  # 사람이 login.sh 로 바로 로그인할 수 있게 비켜 준다
+        return result
+
+
+def issue_in(chrome, product_id):
+    if chrome.url != LIGHT_PAGE:
+        chrome.open(LIGHT_PAGE)
+    result = chrome.evaluate(f"({DIRECT_SCRIPT.read_text()})({product_id})", 20)
+    if "fallback" in result:
+        log.info("상품 %s: 버튼으로 발급(%s)", product_id, result["fallback"])
+        page = f"https://www.29cm.co.kr/products/{product_id}"
+        result = chrome.run(page, BUTTON_SCRIPT.read_text())
+    keep_login(chrome)
+    return result
+
+
+def keep_login(chrome):
+    # 1시간짜리 로그인 정보다. 만료된 것이라도 남아 있으면 29CM 이 페이지에서 새것으로 바꿔 준다.
+    # 아예 지워진 채로 페이지를 열었을 때는 로그인이 풀렸다.
+    chrome.keep_cookie(".29cm.co.kr", "access_token")
 
 
 def chrome_alive():
@@ -280,16 +336,21 @@ def main():
     config = load_config()
     log.info("시작: %s", config["API_BASE"])
     backoff = POLL_SECONDS
-    busy_until = 0.0
+    last_worked = float("-inf")
     while True:
         flush_safely(config)
+        if time.monotonic() - last_worked > CHROME_IDLE_SECONDS:
+            close_browser()
         try:
+            started = time.monotonic()
             worked = work_once(config)
             backoff = POLL_SECONDS
             if worked:
-                busy_until = time.monotonic() + BUSY_SECONDS
+                last_worked = time.monotonic()
+                time.sleep(max(0, started + ISSUE_INTERVAL_SECONDS - last_worked))
             else:
-                time.sleep(BUSY_POLL_SECONDS if time.monotonic() < busy_until else POLL_SECONDS)
+                busy = time.monotonic() - last_worked < BUSY_SECONDS
+                time.sleep(BUSY_POLL_SECONDS if busy else POLL_SECONDS)
         except (urllib.error.URLError, OSError, ValueError) as error:
             log.warning("서버와 통신 실패, %s초 뒤 다시: %s", backoff, error)
             time.sleep(backoff)
@@ -300,4 +361,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        close_browser()

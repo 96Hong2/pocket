@@ -18,17 +18,27 @@ saved_at() {
     2>/dev/null || echo 0
 }
 before="$(saved_at)"
+# 29CM 이 만료된 로그인 정보를 지우거나 조회에 실패하면 0 이 된다. 더 새것일 때만 저장된 것이다.
+saved() { (( $(saved_at) > before )); }
+# 함께 받은 1시간짜리 로그인 정보가 지워지지 않게 보관 기간을 늘린다. 지워지면 다음 발급 때 로그인이 풀린다.
+finish() {
+  (cd "$(dirname "$0")" && /usr/bin/python3 -B -c 'from worker import Chrome, keep_login
+with Chrome() as chrome: keep_login(chrome)') ||
+    echo "보관 기간을 늘리지 못했다. 1시간 안에 링크를 한 번 발급하면 늘어난다."
+  echo "로그인을 저장했다."
+  exit
+}
 "$CHROME" --user-data-dir="$PROFILE" --no-first-run --no-default-browser-check --restore-last-session \
   --disable-extensions --disable-sync "https://www.29cm.co.kr/" >/dev/null 2>&1 &
 chrome=$!
 echo "열린 크롬 창에서 29CM 에 로그인한다. 저장되면 30초쯤 뒤에 창이 저절로 닫힌다."
 while kill -0 "$chrome" 2>/dev/null; do
-  if [[ "$(saved_at)" != "$before" ]]; then
+  if saved; then
     kill "$chrome"; wait "$chrome" 2>/dev/null || true
-    echo "로그인을 저장했다."; exit
+    finish
   fi
   sleep 2
 done
 # 저장되기 전에 창을 직접 닫아도 크롬이 닫히면서 저장한다.
-[[ "$(saved_at)" != "$before" ]] && { echo "로그인을 저장했다."; exit; }
+saved && finish
 echo "로그인하지 않고 창이 닫혔다. 바로 닫혔다면 발급 중이었을 수 있으니 다시 실행한다."; exit 1
