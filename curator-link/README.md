@@ -16,7 +16,7 @@ curl -X POST "$API_BASE/v1/links" \
 | 202 | 25초 안에 못 끝냄. `GET /v1/links/{productId}` 로 다시 조회한다 |
 | 401 / 422 | API 키가 틀림 / 29CM 상품 주소가 아님 |
 | 413 | 요청 본문이 8KB 를 넘음 |
-| 429 | 키 하나로 1분에 30번 넘게 부름, 또는 24시간에 새 상품 500건을 넘음 |
+| 429 | 키 하나로 1분에 30번 넘게 부름 |
 | 404 | 29CM 에 없는 상품 |
 | 502 / 503 | 발급 실패 / 29CM 로그인이 풀림. 다시 요청하면 새로 시도한다 |
 
@@ -24,14 +24,16 @@ curl -X POST "$API_BASE/v1/links" \
 
 ```
 호출하는 쪽 ─HTTPS→ Cloud Run curator-link ─ Cloud SQL (대기열과 발급된 링크)
-                          ↑ 5초마다 확인
-              Mac 의 작업자(launchd) → 전용 크롬(29CM 로그인) → 결과 저장 → 텔레그램 알림
+                          ↑ 5초마다 확인(발급 뒤 1분은 0.5초마다)
+              Mac 의 작업자(launchd) → 전용 크롬(29CM 로그인) → 결과 저장 → 텔레그램 알림(20분마다 묶음)
 ```
 
 **서버가 직접 발급하지 않는 까닭**: 29CM 은 브라우저가 아닌 접속을 403 으로 막는다. 그 차단을 속여 넘기지 않고,
 큐레이터 본인이 로그인해 둔 크롬에서 상품 페이지의 「공유」 버튼을 눌러 발급한다.
 크롬은 요청이 있을 때만 화면 없이 떴다가 닫힌다. 사람이 쓰는 크롬과 폴더(`~/.local/share/curator-link/chrome`)가 다르다.
 그래서 **Mac 이 꺼져 있거나 잠들면 요청은 202 로 쌓이고, 다시 켜지면 이어서 발급된다.**
+발급 결과 알림은 처음 쌓인 뒤 20분 동안 모아 한 메시지로 보낸다. 모아 둔 것은 `~/.local/state/curator-link/notices.json` 에 있다.
+29CM 로그인이 풀린 것은 사람이 손써야 하므로 바로 알린다.
 
 **29CM 큐레이터 약관 때문에 지키는 것**
 - 이용 권한을 남에게 나누어 주면 안 된다(제10조 2항). API 키는 본인만 쓴다.
@@ -45,7 +47,9 @@ curl -X POST "$API_BASE/v1/links" \
 ~/.local/share/curator-link/login.sh   # 처음 한 번과 29CM 로그인이 풀렸을 때. 열리는 창에서 본인이 로그인한다
 tail -f ~/.local/state/curator-link/worker.log
 
-# 하루 발급 한도를 정한 시각까지 푼다. 그 시각까지 발급한 건은 한도에 세지 않는다. 지나면 저절로 돌아온다
+# 하루 발급 한도는 기본으로 없다. 걸려면 DAILY_LIMIT 에 24시간 건수를 넣는다
+gcloud run services update curator-link --region asia-northeast3 --update-env-vars DAILY_LIMIT=500
+# 걸어 둔 한도를 정한 시각까지 푼다. 그 시각까지 발급한 건은 한도에 세지 않고, 지나면 저절로 돌아온다
 gcloud run services update curator-link --region asia-northeast3 \
   --update-env-vars DAILY_LIMIT_OFF_UNTIL=2026-12-23T00:00:00+09:00
 ```

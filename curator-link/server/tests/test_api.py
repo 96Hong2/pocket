@@ -211,6 +211,11 @@ async def test_한도를_풀어_둔_동안의_발급은_해제_설정을_지운_
     assert await ask(client, range(6, 10)) == [202, 202, 202, 429]
 
 
+async def test_한도를_정하지_않으면_막지_않는다(client: AsyncClient) -> None:
+    async with serve(daily_limit=None) as free:
+        assert await ask(free, range(1, 8)) == [202] * 7
+
+
 async def test_해제_기한_전의_발급은_기한이_지난_뒤_세지_않는다(client: AsyncClient) -> None:
     assert await ask(client, range(1, 5)) == [202, 202, 202, 429]
     async with serve(daily_limit_off_until=datetime.now(UTC)) as back:
