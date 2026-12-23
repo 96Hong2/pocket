@@ -35,8 +35,13 @@ WARNING_SECONDS = 20 * 60
 log = logging.getLogger("curator-link")
 browser = None  # 요청 사이에도 켜 두는 전용 크롬
 saved_login = None  # 시크릿에 저장돼 있는 로그인 정보
+session_version = 0
 last_started = float("-inf")
 last_warning = {}
+
+
+class CannotOpenError(RuntimeError):
+    """로그인 정보를 읽지 못했거나 크롬이 뜨지 않는다. 어느 상품을 해도 똑같이 실패한다."""
 
 
 def call(path, body=None):
@@ -58,21 +63,25 @@ def login_of(cookies):
 
 
 def open_browser():
-    global browser, saved_login
-    cookies = google.load_session()
-    starting = Chrome()
-    starting.start()
+    global browser, saved_login, session_version
     try:
-        starting.set_cookies(cookies)
-    except BaseException:
-        starting.close()
-        raise
-    browser, saved_login = starting, login_of(cookies)
+        cookies, version = google.load_session()
+        starting = Chrome()
+        starting.start()
+        try:
+            starting.set_cookies(cookies)
+        except BaseException:
+            starting.close()
+            raise
+    except Exception as error:
+        raise CannotOpenError(f"전용 크롬을 켜지 못함: {error or type(error).__name__}") from error
+    browser, saved_login, session_version = starting, login_of(cookies), version
 
 
 def close_browser():
     global browser
     if browser:
+        keep_login()  # 닫으면 저장하지 못한 새 로그인 정보가 사라진다
         closing, browser = browser, None
         try:
             closing.close()
@@ -81,24 +90,34 @@ def close_browser():
 
 
 def keep_login():
-    """29CM 이 로그인 정보를 새것으로 바꿨으면 바로 저장한다. 인스턴스가 사라지면 크롬도 사라진다."""
-    global saved_login
-    cookies = browser.cookies("29cm.co.kr")
-    login = login_of(cookies)
-    if "refresh_token" in login and login != saved_login:
+    """29CM 이 로그인 정보를 새것으로 바꿨으면 바로 저장한다. 인스턴스가 사라지면 크롬도 사라진다.
+
+    사람이 더 새 로그인을 올려 두었으면 False. 저장하지 못했으면 다음에 부를 때 다시 저장한다.
+    """
+    global saved_login, session_version
+    try:
+        cookies = browser.cookies("29cm.co.kr")
+        login = login_of(cookies)
+        if "refresh_token" not in login or login == saved_login:
+            return True
         browser.set_cookies(cookies)  # 새로 받은 것도 1시간 뒤에 지워지지 않게 한다
-        google.save_session(cookies)
-        saved_login = login
+        version = google.save_session(cookies, session_version)
+        if version is None:
+            return False
+        saved_login, session_version = login, version
         log.info("29CM 로그인 정보를 새것으로 저장함")
+    except Exception as error:
+        log.warning("29CM 로그인 정보를 저장하지 못함: %s", error or type(error).__name__)
+    return True
 
 
 def issue(product_id):
-    """전용 크롬으로 링크를 발급받는다. 크롬이 뜨지 않거나 답하지 않으면 None."""
+    """전용 크롬으로 링크를 발급받는다. 크롬이 도중에 답하지 않으면 None."""
     while True:
         reused = browser is not None
+        if not reused:
+            open_browser()
         try:
-            if not reused:
-                open_browser()
             result = issue_in(browser, int(product_id))
         except Exception as error:  # 무엇이 잘못됐든 상품을 붙든 채 죽지 않는다
             log.warning("크롬으로 발급하지 못함: %s", error or type(error).__name__)
@@ -106,14 +125,20 @@ def issue(product_id):
             if reused:  # 켜 둔 사이에 크롬이 죽었을 수 있다. 새로 띄워 한 번 더 한다
                 continue
             return None
-        try:
-            keep_login()
-        except Exception:
-            # 링크는 이미 받았다. 다음 상품에서 다시 저장한다.
-            log.exception("29CM 로그인 정보를 저장하지 못함")
-        if result.get("error") in URGENT_ERRORS:
-            close_browser()  # 사람이 다시 로그인하면 새로 띄울 때 그 정보를 읽는다
+        if not keep_login() or result.get("error") in URGENT_ERRORS:
+            close_browser()  # 다음에 새로 띄울 때 사람이 올린 로그인을 읽는다
         return result
+
+
+def report(product_id, result):
+    """발급은 다시 하지 않고 보고만 되풀이한다. 서버가 거절한 것(4xx)은 되풀이해도 같다."""
+    for wait in (1, 3, None):
+        try:
+            return call(f"/worker/links/{product_id}/result", result)
+        except OSError as error:
+            if wait is None or getattr(error, "code", 500) < 500:
+                raise
+        time.sleep(wait)
 
 
 def issue_in(chrome, product_id):
@@ -149,10 +174,16 @@ def run():
             break
         time.sleep(max(0, last_started + ISSUE_INTERVAL_SECONDS - time.monotonic()))
         last_started = time.monotonic()
-        result = issue(product_id) or {"error": "no_result"}
+        try:
+            result = issue(product_id) or {"error": "no_result"}
+        except CannotOpenError:
+            # 이어서 가져오면 대기 중인 상품이 모두 실패로 닫힌다. 돌려놓고 멈춘다.
+            call(f"/worker/links/{product_id}/release")
+            warn_now("cannot_open")
+            raise
         if result.get("name"):
             result["name"] = result["name"][:300]
-        row = call(f"/worker/links/{product_id}/result", result)
+        row = report(product_id, result)
         log.info("상품 %s: %s %s", product_id, row["status"], result.get("error", ""))
         if row["status"] == "failed" and result.get("error") in URGENT_ERRORS:
             warn_now(result["error"])
@@ -161,7 +192,16 @@ def run():
 
 
 def notify():
-    """아직 알리지 않은 결과를 한 메시지로 보낸다. 보낸 다음에 표시해, 실패하면 다음 차례에 다시 보낸다."""
+    """아직 알리지 않은 결과를 한 메시지로 보낸다. 보낸 다음에 표시해, 실패하면 다시 보낸다.
+
+    답을 기다리지 않고 떠난 요청은 깨워 줄 사람이 없다. 남은 것이 있으면 여기서 먼저 발급한다.
+    """
+    try:
+        run()
+    except Exception:
+        log.exception("남은 상품을 발급하지 못함")
+    if browser:
+        keep_login()
     items = call("/worker/notices")["items"]
     if items:
         notices.send_batch(items)

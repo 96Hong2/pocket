@@ -22,19 +22,26 @@ def _secret(path, body=None):
 
 
 def load_session():
-    """시크릿에 둔 29CM 쿠키 목록. 구글에 저장된 가장 새것을 읽는다."""
+    """시크릿에 둔 가장 새 29CM 쿠키 목록과 그 버전 번호."""
     found = _secret(f"{os.environ['SESSION_SECRET']}/versions/latest:access")
-    return json.loads(base64.b64decode(found["payload"]["data"]))
+    return json.loads(base64.b64decode(found["payload"]["data"])), _number(found)
 
 
-def save_session(cookies):
-    """새 버전으로 저장하고 앞 버전들은 없앤다. 쓰지 않는 로그인 정보를 쌓아 두지 않는다."""
+def _number(version):
+    return int(version["name"].rsplit("/", 1)[1])
+
+
+def save_session(cookies, version):
+    """version 을 이어받은 새 버전으로 저장하고 그 번호를 돌려준다. 앞 버전들은 없앤다.
+
+    그사이 사람이 다시 로그인해 올렸으면 저장하지 않고 None 을 돌려준다. 그쪽이 살아 있는 로그인이다.
+    """
     secret = os.environ["SESSION_SECRET"]
-    data = base64.b64encode(json.dumps(cookies).encode()).decode()
-    saved = _secret(f"{secret}:addVersion", {"payload": {"data": data}})["name"]
     listed = _secret(f"{secret}/versions?filter=state:ENABLED&pageSize=50").get("versions", [])
-    number = int(saved.rsplit("/", 1)[1])
-    for version in listed:
-        # 그사이 사람이 새로 로그인해 올린 더 새 버전은 건드리지 않는다.
-        if int(version["name"].rsplit("/", 1)[1]) < number:
-            _secret(f"{version['name']}:destroy", {})
+    if any(_number(item) > version for item in listed):
+        return None
+    data = base64.b64encode(json.dumps(cookies).encode()).decode()
+    saved = _secret(f"{secret}:addVersion", {"payload": {"data": data}})
+    for item in listed:
+        _secret(f"{item['name']}:destroy", {})
+    return _number(saved)

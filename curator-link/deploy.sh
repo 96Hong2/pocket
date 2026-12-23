@@ -76,7 +76,10 @@ for secret in database-url api-key client-keys worker-key; do
 done
 
 if ! have_secret "$NAME-telegram-token"; then
-  grep -o 'TELEGRAM_BOT_TOKEN=.*' "$TELEGRAM_ENV" | cut -d= -f2- | tr -d "\"' \n" | put_secret "$NAME-telegram-token"
+  token="$(grep -o 'TELEGRAM_BOT_TOKEN=.*' "$TELEGRAM_ENV" | cut -d= -f2- | tr -d "\"' \n")"
+  [[ -n "$token" ]] || { echo "텔레그램 봇 토큰이 없다.  $TELEGRAM_ENV"; exit 1; }
+  printf '%s' "$token" | put_secret "$NAME-telegram-token"
+  unset token
 fi
 # 29CM 로그인. 값은 mac/login.sh 가 올리고, 발급기가 갱신된 것으로 바꿔 저장한다.
 have_secret "$NAME-session" || gcloud secrets create "$NAME-session" --replication-policy=automatic >/dev/null
@@ -97,7 +100,7 @@ API_URL="https://$NAME-$(gcloud projects describe "$PROJECT" --format='value(pro
 ISSUER_URL="${API_URL/$NAME/$ISSUER}"
 gcloud run deploy "$ISSUER" --source=issuer --region="$REGION" --quiet \
   --service-account="$ISSUER_SA" --no-allow-unauthenticated \
-  --max-instances=1 --concurrency=4 --cpu=1 --memory=2Gi --timeout=120 --execution-environment=gen2 \
+  --max-instances=1 --concurrency=4 --cpu=1 --memory=2Gi --timeout=180 --execution-environment=gen2 \
   --set-env-vars="API_BASE=$API_URL,TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID,SESSION_SECRET=projects/$PROJECT/secrets/$NAME-session" \
   --set-secrets="WORKER_KEY=$NAME-worker-key:latest,TELEGRAM_BOT_TOKEN=$NAME-telegram-token:latest"
 for caller in "$SA" "$ISSUER_SA"; do
@@ -108,7 +111,7 @@ done
 verb=create
 gcloud scheduler jobs describe "$ISSUER-notify" --location="$REGION" >/dev/null 2>&1 && verb=update
 gcloud scheduler jobs "$verb" http "$ISSUER-notify" --location="$REGION" --schedule="*/20 * * * *" \
-  --uri="$ISSUER_URL/notify" --http-method=POST --attempt-deadline=120s --max-retry-attempts=2 \
+  --uri="$ISSUER_URL/notify" --http-method=POST --attempt-deadline=180s --max-retry-attempts=2 \
   --oidc-service-account-email="$ISSUER_SA" --oidc-token-audience="$ISSUER_URL" --format=none
 
 say "4/5  API 서버"
@@ -129,7 +132,7 @@ code="$(curl -sS -o /dev/null -w '%{http_code}' -d '' "$BASE/worker/claim")"
 api_key="$(gcloud secrets versions access latest --secret="$NAME-api-key")"
 worker_key="$(gcloud secrets versions access latest --secret="$NAME-worker-key")"
 # 요청한 적 없는 상품이라 404 가 정상이다. 키가 통하고 DB 까지 닿는다는 뜻이다.
-code="$(curl -sS -o /dev/null -w '%{http_code}' -H "X-API-Key: $api_key" "$BASE/v1/links/0")"
+code="$(printf 'X-API-Key: %s' "$api_key" | curl -sS -o /dev/null -w '%{http_code}' -H @- "$BASE/v1/links/0")"
 [[ "$code" == "404" ]] || { echo "키를 넣었는데 $code 가 왔다. 404 여야 한다."; exit 1; }
 
 mkdir -p "$(dirname "$CONFIG")"

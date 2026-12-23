@@ -103,6 +103,15 @@ def create_app(settings: Settings) -> FastAPI:
 
     Store = Annotated[LinkStore, Depends(store)]
 
+    async def issued(row: LinkRow, links: LinkStore, seconds: float) -> LinkRow:
+        """발급이 끝나거나 seconds 가 지날 때까지, 발급기를 깨우며 기다린다."""
+        deadline = time.monotonic() + seconds
+        while row.status in {"pending", "processing"} and time.monotonic() < deadline:
+            issuer.wake()
+            await asyncio.sleep(0.25)
+            row = await links.get(row.product_id) or row
+        return row
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -125,11 +134,7 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(
                 429, f"하루에 새로 발급할 수 있는 {settings.daily_limit}건을 넘었습니다."
             ) from None
-        deadline = time.monotonic() + settings.wait_seconds
-        while row.status in {"pending", "processing"} and time.monotonic() < deadline:
-            issuer.wake()
-            await asyncio.sleep(0.25)
-            row = await links.get(product_id) or row
+        row = await issued(row, links, settings.wait_seconds)
         return _present(row, response)
 
     @app.get("/v1/links/{product_id}")
@@ -137,11 +142,8 @@ def create_app(settings: Settings) -> FastAPI:
         row = await links.get(product_id)
         if row is None:
             raise HTTPException(404, "요청한 적이 없는 상품입니다.")
-        if row.status in {"pending", "processing"}:
-            issuer.wake()
-            # 답을 보내고 나면 이 인스턴스는 멈출 수 있다. 발급기에 요청이 닿을 만큼 기다린다.
-            await asyncio.sleep(min(1, settings.wait_seconds))
-            row = await links.get(product_id) or row
+        # 답을 보내고 나면 이 인스턴스는 멈출 수 있다. 발급기에 요청이 닿을 만큼 기다린다.
+        row = await issued(row, links, min(1, settings.wait_seconds))
         return _present(row, response)
 
     @app.post("/worker/claim")

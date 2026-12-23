@@ -20,6 +20,10 @@ FAILURE_TEXT = {
     "login_required": LOGIN_HELP,
     "http_401": LOGIN_HELP,
     "not_curator": "로그인된 29CM 계정이 큐레이터가 아닙니다.",
+    "cannot_open": (
+        "발급 전용 크롬이 켜지지 않아 발급이 멈췄습니다. 받은 요청은 남아 있고, "
+        "크롬이 다시 켜지면 이어서 발급합니다."
+    ),
     "blocked": "29CM 이 전용 크롬의 접속을 막았습니다.",
 }
 
