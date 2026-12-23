@@ -1,6 +1,6 @@
 """발급 전용 크롬을 화면 없이 띄워 페이지를 열고 스크립트를 돌린다. 크롬의 개발자 도구 규약(CDP)을 쓴다.
 
-사람이 쓰는 크롬과 폴더가 다르다. 29CM 로그인은 login.sh 로 이 폴더에 해 둔다.
+Cloud Run 의 발급기(issuer.py)와 Mac 의 로그인 도구(mac/)가 같이 쓴다. macOS 기본 파이썬(3.9)에서도 돌아야 한다.
 브라우저를 다른 것으로 속이지 않는다. 29CM 이 막으면 그대로 실패한다.
 """
 
@@ -8,10 +8,17 @@ import json
 import os
 import select
 import subprocess
+import sys
 import time
 from pathlib import Path
 
-BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+if sys.platform == "darwin":
+    BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    EXTRA_FLAGS = []
+else:
+    BINARY = "/usr/bin/google-chrome-stable"
+    # 컨테이너에는 크롬의 샌드박스가 쓰는 권한과 넉넉한 /dev/shm 이 없다. 격리는 Cloud Run 이 맡고, 29CM 만 연다.
+    EXTRA_FLAGS = ["--no-sandbox", "--disable-dev-shm-usage"]
 VIEWPORT = {"width": 1280, "height": 900, "deviceScaleFactor": 0, "mobile": False}
 PROFILE = Path.home() / ".local/share/curator-link/chrome"
 KEEP_SECONDS = 90 * 24 * 3600
@@ -56,7 +63,7 @@ class Chrome:
             try:
                 self._process = subprocess.Popen(
                     [
-                        "/bin/sh",
+                        "/bin/bash",
                         "-c",
                         'in=$1 out=$2; shift 2; exec "$@" 3<&"$in" 4>&"$out"',
                         "sh",
@@ -72,6 +79,7 @@ class Chrome:
                         "--restore-last-session",
                         "--disable-extensions",
                         "--disable-sync",
+                        *EXTRA_FLAGS,
                         "about:blank",
                     ],
                     stdin=subprocess.DEVNULL,
@@ -160,15 +168,28 @@ class Chrome:
             raise ChromeError(f"스크립트 오류: {done['exceptionDetails'].get('text')}")
         return done["result"].get("value")
 
-    def keep_cookie(self, domain, name):
-        """쿠키가 정해진 때에 지워지지 않게 보관 기간만 늘린다. 값은 그대로다."""
-        for cookie in self._call("Storage.getCookies", timeout=5)["cookies"]:
-            if cookie["domain"] == domain and cookie["name"] == name:
-                same = ("name", "value", "domain", "path", "secure", "httpOnly", "sameSite")
-                same += ("priority", "sourceScheme", "sourcePort", "partitionKey")
-                kept = {key: cookie[key] for key in same if key in cookie}
-                kept["expires"] = time.time() + KEEP_SECONDS
-                self._call("Storage.setCookies", {"cookies": [kept]}, timeout=5)
+    def cookies(self, domain):
+        """domain 과 그 아래 주소의 쿠키만 돌려준다. 다른 사이트의 로그인은 섞이지 않는다."""
+        found = self._call("Storage.getCookies", timeout=5)["cookies"]
+        return [c for c in found if f".{c['domain'].lstrip('.')}".endswith(f".{domain}")]
+
+    def set_cookies(self, cookies):
+        """cookies() 가 준 목록을 넣는다. 1시간짜리 로그인 정보는 보관 기간을 늘린다.
+
+        만료된 것이라도 남아 있으면 29CM 이 페이지에서 새것으로 바꿔 준다.
+        아예 지워진 채로 페이지를 열었을 때는 로그인이 풀렸다.
+        """
+        same = ("name", "value", "domain", "path", "secure", "httpOnly", "sameSite")
+        same += ("priority", "sourceScheme", "sourcePort", "partitionKey")
+        kept = []
+        for cookie in cookies:
+            entry = {key: cookie[key] for key in same if key in cookie}
+            if cookie["name"] == "access_token":
+                entry["expires"] = time.time() + KEEP_SECONDS
+            elif cookie.get("expires", -1) > 0:
+                entry["expires"] = cookie["expires"]
+            kept.append(entry)
+        self._call("Storage.setCookies", {"cookies": kept}, timeout=5)
 
     def _call(self, method, params=None, session=None, timeout=30):
         self._sent += 1

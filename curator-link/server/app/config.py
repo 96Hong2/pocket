@@ -22,5 +22,7 @@ class Settings(BaseSettings):
     daily_limit_off_until: AwareDatetime | None = None
     # 키 하나가 1분에 부를 수 있는 횟수. 한 곳이 몰아쳐 발급 작업자까지 밀려나지 않게 한다.
     requests_per_minute: int = 30
+    # 발급기(Cloud Run)의 주소. 비워 두면 깨우지 않는다.
+    issuer_url: str | None = None
     # 발급이 끝나기를 기다렸다가 바로 답하는 시간. 넘기면 202 를 주고 나중에 조회하게 한다.
     wait_seconds: float = 25.0

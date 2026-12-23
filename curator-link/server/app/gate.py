@@ -72,7 +72,7 @@ class Gate:
         except ClientDisconnect:
             status = 499  # 보낸 쪽이 먼저 끊었다. 답할 곳이 없다
         finally:
-            # 작업자가 5초마다 새 요청을 확인하는 것은 남기지 않는다. 남겨야 할 기록이 묻힌다.
+            # 발급기가 새 요청을 확인하는 것은 남기지 않는다. 남겨야 할 기록이 묻힌다.
             if not (scope["path"] == "/worker/claim" and status == 200):
                 _write_log(scope, headers, caller, blocked, status, time.monotonic() - started)
 

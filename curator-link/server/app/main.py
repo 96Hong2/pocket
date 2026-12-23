@@ -1,7 +1,7 @@
 """29CM 상품 주소를 받아 큐레이터 제휴 링크를 돌려주는 API.
 
 29CM 은 브라우저가 아닌 접속을 막는다. 그래서 이 서버는 요청을 받아 대기열에 넣고 답하는 일만 하고,
-실제 발급은 큐레이터 계정으로 로그인된 Mac 의 작업자(worker/)가 가져가서 한다.
+실제 발급은 큐레이터 계정으로 로그인된 크롬을 띄우는 발급기(../issuer)를 깨워서 시킨다.
 """
 
 import asyncio
@@ -13,10 +13,11 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from app.config import Settings
 from app.gate import Gate
+from app.issuer import Issuer
 from app.product_url import parse_product_id
 from app.store import DailyLimitExceededError, LinkRow, LinkStore, Pool
 
@@ -54,6 +55,10 @@ class WorkerResult(BaseModel):
     error: str | None = Field(default=None, max_length=100)
 
 
+class NoticesSent(BaseModel):
+    until: AwareDatetime
+
+
 def _present(row: LinkRow, response: Response) -> LinkResponse:
     message = None
     if row.status == "failed":
@@ -71,6 +76,8 @@ def _present(row: LinkRow, response: Response) -> LinkResponse:
 
 
 def create_app(settings: Settings) -> FastAPI:
+    issuer = Issuer(settings.issuer_url)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 포켓과 같은 작은 DB 인스턴스를 쓴다. 연결을 둘까지만 열어 포켓 몫을 남긴다.
@@ -120,7 +127,8 @@ def create_app(settings: Settings) -> FastAPI:
             ) from None
         deadline = time.monotonic() + settings.wait_seconds
         while row.status in {"pending", "processing"} and time.monotonic() < deadline:
-            await asyncio.sleep(0.5)
+            issuer.wake()
+            await asyncio.sleep(0.25)
             row = await links.get(product_id) or row
         return _present(row, response)
 
@@ -129,6 +137,11 @@ def create_app(settings: Settings) -> FastAPI:
         row = await links.get(product_id)
         if row is None:
             raise HTTPException(404, "요청한 적이 없는 상품입니다.")
+        if row.status in {"pending", "processing"}:
+            issuer.wake()
+            # 답을 보내고 나면 이 인스턴스는 멈출 수 있다. 발급기에 요청이 닿을 만큼 기다린다.
+            await asyncio.sleep(min(1, settings.wait_seconds))
+            row = await links.get(product_id) or row
         return _present(row, response)
 
     @app.post("/worker/claim")
@@ -149,5 +162,25 @@ def create_app(settings: Settings) -> FastAPI:
         if row is None:
             raise HTTPException(409, "발급을 기다리는 상품이 아닙니다.")
         return _present(row, Response())
+
+    @app.post("/worker/notices")
+    async def notices(links: Store) -> dict[str, list[dict[str, object]]]:
+        return {
+            "items": [
+                {
+                    "productId": n.product_id,
+                    "status": n.status,
+                    "productName": n.product_name,
+                    "link": n.link,
+                    "error": n.error,
+                    "finishedAt": n.finished_at.isoformat(),
+                }
+                for n in await links.unsent_notices()
+            ]
+        }
+
+    @app.post("/worker/notices/sent", status_code=204)
+    async def notices_sent(body: NoticesSent, links: Store) -> None:
+        await links.mark_notified(body.until)
 
     return app
