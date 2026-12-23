@@ -110,9 +110,10 @@ def report(config, product_id, result):
 
 def wait_for_chrome(config):
     """전용 크롬이 뜨지 않는 동안에는 새 일을 가져오지 않는다. 대기열은 서버에 그대로 쌓인다."""
-    # 로그인하느라 창을 잠깐 띄운 것이면 알리지 않는다.
+    # 로그인하느라 창을 잠깐 띄운 것이면 알리지 않는다. 기다리는 동안에도 모아 둔 알림은 보낸다.
     for _ in range(LOGIN_GRACE_CHECKS):
         time.sleep(CHROME_CHECK_SECONDS)
+        flush_safely(config)
         if chrome_alive():
             return
     notify(
@@ -122,26 +123,38 @@ def wait_for_chrome(config):
         "다시 실행되면 밀린 요청부터 이어서 발급합니다.",
     )
     while not chrome_alive():
+        flush_safely(config)
         time.sleep(CHROME_CHECK_SECONDS)
     log.info("크롬이 다시 응답함")
 
 
-def notify(config, text, attachment=None):
-    """보냈으면 True. 알림 명령이 없으면 보낸 것으로 친다."""
+def run_notify(config, args, wanted):
+    """알림 명령(tg_send.sh "<글>" [파일])을 세 번까지 돌린다. 출력에 wanted 가 나오면 True.
+
+    알림 명령이 없으면 보낸 것으로 친다.
+    """
     command = os.path.expanduser(config.get("NOTIFY_COMMAND", ""))
     if not command:
         return True
-    args = [command, text] + ([str(attachment)] if attachment else [])
     for _ in range(3):
         try:
-            sent = subprocess.run(args, capture_output=True, text=True, timeout=60)
-            if "msg ok" in sent.stdout and (not attachment or "file ok" in sent.stdout):
+            sent = subprocess.run([command] + args, capture_output=True, text=True, timeout=60)
+            if wanted in sent.stdout:
                 return True
         except (OSError, subprocess.TimeoutExpired):
             pass
         time.sleep(5)
     log.error("알림을 보내지 못함")
     return False
+
+
+def notify(config, text):
+    return run_notify(config, [text], "msg ok")
+
+
+def notify_file(config, path):
+    """파일만 보낸다. 빈 글은 텔레그램이 거절하고 파일은 따로 보내진다."""
+    return run_notify(config, ["", str(path)], "file ok")
 
 
 def notice_for(product_id, row, error):
@@ -154,7 +167,7 @@ def notice_for(product_id, row, error):
 
 def read_notices():
     try:
-        return json.loads(NOTICES.read_text())
+        return json.loads(NOTICES.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"since": None, "items": []}
     except ValueError:
@@ -165,7 +178,7 @@ def read_notices():
 def write_notices(notices):
     NOTICES.parent.mkdir(parents=True, exist_ok=True)
     temporary = NOTICES.with_suffix(".tmp")
-    temporary.write_text(json.dumps(notices, ensure_ascii=False))
+    temporary.write_text(json.dumps(notices, ensure_ascii=False), encoding="utf-8")
     temporary.replace(NOTICES)
 
 
@@ -194,22 +207,30 @@ def flush_notices(config):
     if not notices["items"] or time.time() - notices["since"] < NOTICE_BATCH_SECONDS:
         return
     head, body = batch_message(notices["items"])
-    attachment = None
     if len(head) + len(body) + 2 <= MESSAGE_LIMIT:
-        text = f"{head}\n\n{body}"
+        sent = notify(config, f"{head}\n\n{body}")
     else:
-        attachment = NOTICES.with_name(time.strftime("29CM 제휴 링크 %m%d %H%M.txt"))
-        attachment.write_text(body + "\n")
-        text = f"{head}\n\n목록이 길어 파일로 붙였습니다."
-    sent = notify(config, text, attachment)
-    if attachment:
+        # 목록 파일이 본체다. 파일이 간 다음에 요약 글을 보내, 첨부만 실패해 글이 되풀이되는 일을 막는다.
+        attachment = NOTICES.with_name(f"29CM 제휴 링크 {time.strftime('%m%d %H%M')}.txt")
+        attachment.write_text(body + "\n", encoding="utf-8")
+        sent = notify_file(config, attachment)
         attachment.unlink(missing_ok=True)
+        if sent:
+            notify(config, f"{head}\n\n목록은 위 파일에 있습니다.")
     if sent:
         NOTICES.unlink(missing_ok=True)
     else:
         # 텔레그램이 안 되면 매 바퀴 붙잡지 않고 다음 묶음 간격에 다시 보낸다.
         notices["since"] = time.time()
         write_notices(notices)
+
+
+def flush_safely(config):
+    """서버나 크롬이 멈춰 있어도 모아 둔 알림은 보낸다. 알림이 잘못돼도 발급은 계속한다."""
+    try:
+        flush_notices(config)
+    except Exception:
+        log.exception("모아 둔 알림을 보내지 못함")
 
 
 last_warning = {}
@@ -219,8 +240,8 @@ def warn_now(config, error):
     """로그인이 풀린 것처럼 사람이 손써야 하는 실패는 묶지 않고 바로 알린다."""
     if time.time() - last_warning.get(error, 0) < NOTICE_BATCH_SECONDS:
         return
-    last_warning[error] = time.time()
-    notify(config, f"⚠️ 29CM 제휴 링크 발급 실패\n\n{FAILURE_TEXT[error]}")
+    if notify(config, f"⚠️ 29CM 제휴 링크 발급 실패\n\n{FAILURE_TEXT[error]}"):
+        last_warning[error] = time.time()
 
 
 def work_once(config):
@@ -257,9 +278,9 @@ def main():
     log.info("시작: %s", config["API_BASE"])
     backoff = POLL_SECONDS
     while True:
+        flush_safely(config)
         try:
             worked = work_once(config)
-            flush_notices(config)
             backoff = POLL_SECONDS
             if not worked:
                 time.sleep(POLL_SECONDS)
