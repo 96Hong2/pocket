@@ -162,13 +162,13 @@ class Chrome:
 
     def keep_cookie(self, domain, name):
         """쿠키가 정해진 때에 지워지지 않게 보관 기간만 늘린다. 값은 그대로다."""
-        for cookie in self._call("Storage.getCookies")["cookies"]:
+        for cookie in self._call("Storage.getCookies", timeout=5)["cookies"]:
             if cookie["domain"] == domain and cookie["name"] == name:
                 same = ("name", "value", "domain", "path", "secure", "httpOnly", "sameSite")
                 same += ("priority", "sourceScheme", "sourcePort", "partitionKey")
                 kept = {key: cookie[key] for key in same if key in cookie}
                 kept["expires"] = time.time() + KEEP_SECONDS
-                self._call("Storage.setCookies", {"cookies": [kept]})
+                self._call("Storage.setCookies", {"cookies": [kept]}, timeout=5)
 
     def _call(self, method, params=None, session=None, timeout=30):
         self._sent += 1

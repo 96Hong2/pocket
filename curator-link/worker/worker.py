@@ -88,12 +88,21 @@ browser = None  # 요청이 이어지는 동안 켜 두는 전용 크롬
 
 def close_browser():
     global browser
-    if browser:
+    if not browser:
+        return
+    # 닫는 도중에 멈추라는 신호로 끊기면 새로 받은 로그인 정보를 잃는다. 다 닫은 뒤에 받는다.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
         closing, browser = browser, None
         try:
-            closing.close()
-        except Exception:
-            log.exception("전용 크롬을 닫지 못함")
+            keep_login(closing)
+        except Exception as error:
+            log.warning("로그인 정보의 보관 기간을 늘리지 못함: %s", error)
+        closing.close()
+    except Exception:
+        log.exception("전용 크롬을 닫지 못함")
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 
 def issue(product_id):
@@ -126,10 +135,14 @@ def issue_in(chrome, product_id):
         log.info("상품 %s: 버튼으로 발급(%s)", product_id, result["fallback"])
         page = f"https://www.29cm.co.kr/products/{product_id}"
         result = chrome.run(page, BUTTON_SCRIPT.read_text())
+    keep_login(chrome)
+    return result
+
+
+def keep_login(chrome):
     # 1시간짜리 로그인 정보다. 만료된 것이라도 남아 있으면 29CM 이 페이지에서 새것으로 바꿔 준다.
     # 아예 지워진 채로 페이지를 열었을 때는 로그인이 풀렸다.
     chrome.keep_cookie(".29cm.co.kr", "access_token")
-    return result
 
 
 def chrome_alive():
