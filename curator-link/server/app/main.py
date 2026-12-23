@@ -25,6 +25,7 @@ LINK_PREFIX = "https://curator.29cm.co.kr/short-link/goods/"
 # 작업자가 보고하는 실패 이유 → (HTTP 코드, 호출한 쪽에 보여 줄 문장)
 _FAILURES: dict[str, tuple[int, str]] = {
     "product_not_found": (404, "29CM 에 없는 상품입니다. 상품 주소를 확인해 주세요."),
+    "product_discontinued": (404, "29CM 에서 판매가 끝난 상품입니다."),
     "login_required": (
         503,
         "29CM 로그인이 풀려 발급하지 못했습니다. 다시 로그인해 주세요.",

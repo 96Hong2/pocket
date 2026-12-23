@@ -17,7 +17,7 @@ CHROME="/Applications/Google Chrome.app"
   echo "~/.config/pocket/curator-link.env 가 없다. 먼저 deploy.sh 를 돌린다."; exit 1; }
 
 mkdir -p "$HOME_DIR" "$STATE_DIR"
-cp worker.py chrome.py issue_link.js login.sh "$HOME_DIR/"
+cp worker.py chrome.py issue_direct.js issue_link.js login.sh "$HOME_DIR/"
 
 cat > "$PLIST" <<PLIST_XML
 <?xml version="1.0" encoding="UTF-8"?>
