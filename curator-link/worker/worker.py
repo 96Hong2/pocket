@@ -21,6 +21,9 @@ from chrome import Chrome
 CONFIG = Path.home() / ".config/pocket/curator-link.env"
 SCRIPT = Path(__file__).with_name("issue_link.js")
 POLL_SECONDS = 5
+# 요청은 몰려서 온다. 한 건을 처리한 뒤 얼마 동안은 자주 확인해 다음 요청이 기다리지 않게 한다.
+BUSY_POLL_SECONDS = 0.5
+BUSY_SECONDS = 60
 # 서버나 네트워크가 끊겼을 때 이 간격까지 늘려 가며 다시 붙는다.
 MAX_BACKOFF_SECONDS = 120
 CHROME_CHECK_SECONDS = 30
@@ -277,13 +280,16 @@ def main():
     config = load_config()
     log.info("시작: %s", config["API_BASE"])
     backoff = POLL_SECONDS
+    busy_until = 0.0
     while True:
         flush_safely(config)
         try:
             worked = work_once(config)
             backoff = POLL_SECONDS
-            if not worked:
-                time.sleep(POLL_SECONDS)
+            if worked:
+                busy_until = time.monotonic() + BUSY_SECONDS
+            else:
+                time.sleep(BUSY_POLL_SECONDS if time.monotonic() < busy_until else POLL_SECONDS)
         except (urllib.error.URLError, OSError, ValueError) as error:
             log.warning("서버와 통신 실패, %s초 뒤 다시: %s", backoff, error)
             time.sleep(backoff)

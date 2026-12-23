@@ -24,7 +24,7 @@ curl -X POST "$API_BASE/v1/links" \
 
 ```
 호출하는 쪽 ─HTTPS→ Cloud Run curator-link ─ Cloud SQL (대기열과 발급된 링크)
-                          ↑ 5초마다 확인
+                          ↑ 5초마다 확인(발급 뒤 1분은 0.5초마다)
               Mac 의 작업자(launchd) → 전용 크롬(29CM 로그인) → 결과 저장 → 텔레그램 알림(20분마다 묶음)
 ```
 
