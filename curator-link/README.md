@@ -24,18 +24,22 @@ curl -X POST "$API_BASE/v1/links" \
 
 ```
 호출하는 쪽 ─HTTPS→ Cloud Run curator-link ─ Cloud SQL (대기열과 발급된 링크)
-                          ↑ 5초마다 확인(발급 뒤 1분은 0.5초마다)
-              Mac 의 작업자(launchd) → 전용 크롬(29CM 로그인) → 결과 저장 → 텔레그램 알림(20분마다 묶음)
+                          │ 새 요청이 오면 깨운다
+                          ↓
+              Cloud Run curator-link-issuer (밖에서 부를 수 없음) → 크롬(29CM 로그인) → 결과 저장
+                          ↑ 20분마다 Cloud Scheduler → 텔레그램 알림
 ```
 
-**서버가 직접 발급하지 않는 까닭**: 29CM 은 브라우저가 아닌 접속을 403 으로 막는다. 그 차단을 속여 넘기지 않고,
-큐레이터 본인이 로그인해 둔 크롬 안에서, 상품 페이지의 「공유」 버튼이 부르는 API 를 불러 발급한다(`issue_direct.js`).
-로그인 만료처럼 답이 분명하지 않으면 상품 페이지를 열어 그 버튼을 누른다(`issue_link.js`).
+**발급에 크롬이 필요한 까닭**: 29CM 은 브라우저가 아닌 접속을 403 으로 막는다. 그 차단을 속여 넘기지 않고,
+구글 크롬을 화면 없이 띄워 상품 페이지의 「공유」 버튼이 부르는 API 를 29CM 페이지 안에서 부른다(`issuer/issue_direct.js`).
+로그인 만료처럼 답이 분명하지 않으면 상품 페이지를 열어 그 버튼을 누른다(`issuer/issue_link.js`).
 이어지는 요청은 2.1초에 한 건씩 처리한다(`ISSUE_INTERVAL_SECONDS`).
-크롬은 요청이 있을 때 화면 없이 뜨고, 요청이 15초 동안 없으면 닫힌다. 사람이 쓰는 크롬과 폴더(`~/.local/share/curator-link/chrome`)가 다르다.
-그래서 **Mac 이 꺼져 있거나 잠들면 요청은 202 로 쌓이고, 다시 켜지면 이어서 발급된다.**
-발급 결과 알림은 처음 쌓인 뒤 20분 동안 모아 한 메시지로 보낸다. 모아 둔 것은 `~/.local/state/curator-link/notices.json` 에 있다.
-29CM 로그인이 풀린 것은 사람이 손써야 하므로 바로 알린다.
+
+**29CM 로그인**은 시크릿 `curator-link-session` 에 쿠키로 둔다. 29CM 이 새것으로 바꿔 주면 발급기가 바로 저장한다.
+로그인이 풀리면 텔레그램으로 알린다. Mac 에서 `login.sh` 를 실행해 본인이 로그인하면 서버에 올라간다.
+같은 로그인을 두 곳에서 쓰면 갱신이 엇갈려 풀릴 수 있다. 올린 뒤에는 로그인 전용 크롬으로 29CM 을 쓰지 않는다.
+
+발급 결과 알림은 20분마다 모아 한 메시지로 보낸다. 로그인이 풀린 것은 바로 알린다.
 
 **29CM 큐레이터 약관 때문에 지키는 것**
 - 이용 권한을 남에게 나누어 주면 안 된다(제10조 2항). API 키는 본인만 쓴다.
@@ -44,10 +48,11 @@ curl -X POST "$API_BASE/v1/links" \
 ## 배포와 운영
 
 ```bash
-./curator-link/deploy.sh           # 서버. 처음이면 gcloud auth login 먼저
-./curator-link/worker/install.sh   # 발급 작업자. 구글 크롬이 있는 Mac 에서
+./curator-link/deploy.sh           # 서버와 발급기. 처음이면 gcloud auth login 먼저
+                                   # 29CM 로그인이 없으면 멈춘다. 아래 둘을 하고 다시 돌린다
+./curator-link/mac/install.sh      # 로그인 도구. 구글 크롬이 있는 Mac 에서
 ~/.local/share/curator-link/login.sh   # 처음 한 번과 29CM 로그인이 풀렸을 때. 열리는 창에서 본인이 로그인한다
-tail -f ~/.local/state/curator-link/worker.log
+gcloud logging read 'resource.labels.service_name="curator-link-issuer"' --freshness=1h --format='value(timestamp,textPayload)'
 
 # 하루 발급 한도는 기본으로 없다. 걸려면 DAILY_LIMIT 에 24시간 건수를 넣는다
 gcloud run services update curator-link --region asia-northeast3 --update-env-vars DAILY_LIMIT=500

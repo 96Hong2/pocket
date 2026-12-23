@@ -36,6 +36,17 @@ CREATE TABLE IF NOT EXISTS affiliate_links (
 )
 """
 
+# 알린 시각. 이 칸이 생기기 전에 끝난 것은 이미 알렸으므로, 칸을 만들 때 한 번만 채운다.
+_NOTIFIED_SCHEMA = """
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT FROM information_schema.columns
+                   WHERE table_name = 'affiliate_links' AND column_name = 'notified_at') THEN
+        ALTER TABLE affiliate_links ADD COLUMN notified_at timestamptz;
+        UPDATE affiliate_links SET notified_at = now() WHERE status IN ('done', 'failed');
+    END IF;
+END $$
+"""
+
 # 발급을 새로 시킨 때마다 한 줄. 실패한 상품을 되풀이해 요청하는 것도 하루 상한에 들어간다.
 _REQUESTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS issue_requests (
@@ -49,6 +60,16 @@ _COLUMNS = "product_id, status, product_name, link, error"
 
 class DailyLimitExceededError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Notice:
+    product_id: int
+    status: Status
+    product_name: str | None
+    link: str | None
+    error: str | None
+    finished_at: datetime
 
 
 @dataclass(frozen=True)
@@ -75,6 +96,7 @@ class LinkStore:
     async def create_schema(self) -> None:
         async with self._pool.connection() as conn:
             await conn.execute(_SCHEMA)
+            await conn.execute(_NOTIFIED_SCHEMA)
             await conn.execute(_REQUESTS_SCHEMA)
 
     async def get(self, product_id: int) -> LinkRow | None:
@@ -121,7 +143,8 @@ class LinkStore:
                 INSERT INTO affiliate_links (product_id) VALUES (%s)
                 ON CONFLICT (product_id) DO UPDATE
                     SET status = 'pending', error = NULL, attempts = 0,
-                        requested_at = now(), claimed_at = NULL, finished_at = NULL
+                        requested_at = now(), claimed_at = NULL, finished_at = NULL,
+                        notified_at = NULL
                 RETURNING {_COLUMNS}
                 """,
                 (product_id,),
@@ -207,3 +230,28 @@ class LinkStore:
                 (retryable, MAX_ATTEMPTS, error, product_id),
             )
             return await c.fetchone()
+
+    async def unsent_notices(self) -> list[Notice]:
+        """끝났지만 아직 알리지 않은 것. 끝난 차례대로."""
+        async with (
+            self._pool.connection() as conn,
+            conn.cursor(row_factory=class_row(Notice)) as c,
+        ):
+            await c.execute(
+                f"""
+                SELECT {_COLUMNS}, finished_at FROM affiliate_links
+                WHERE notified_at IS NULL AND status IN ('done', 'failed')
+                ORDER BY finished_at LIMIT 2000
+                """
+            )
+            return await c.fetchall()
+
+    async def mark_notified(self, until: datetime) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                """
+                UPDATE affiliate_links SET notified_at = now()
+                WHERE notified_at IS NULL AND status IN ('done', 'failed') AND finished_at <= %s
+                """,
+                (until,),
+            )

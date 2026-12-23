@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -266,3 +267,66 @@ async def test_동시에_몰려도_상한을_넘지_않고_한_상품을_두_번
 async def test_상품_주소가_아니면_422(client: AsyncClient) -> None:
     bad = await client.post("/v1/links", json={"url": "https://example.com"}, headers=API)
     assert bad.status_code == 422
+
+
+async def test_알림은_끝난_것만_한_번_나오고_다시_발급하면_또_나온다(client: AsyncClient) -> None:
+    async def notices() -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = (await client.post("/worker/notices", headers=WORKER)).json()[
+            "items"
+        ]
+        return items
+
+    await client.post("/v1/links", json=page(1), headers=API)
+    await client.post("/v1/links", json=page(2), headers=API)
+    assert await notices() == []
+    await claim(client)
+    gone = {"error": "product_not_found"}
+    await client.post("/worker/links/1/result", json=gone, headers=WORKER)
+    first = await notices()
+    assert [(n["productId"], n["status"], n["error"]) for n in first] == [
+        (1, "failed", "product_not_found")
+    ]
+
+    # 보내는 사이에 끝난 것은 보낸 것으로 치지 않는다
+    await claim(client)
+    await client.post("/worker/links/2/result", json={"link": LINK, "name": "코트"}, headers=WORKER)
+    until = {"until": first[-1]["finishedAt"]}
+    sent = await client.post("/worker/notices/sent", json=until, headers=WORKER)
+    assert sent.status_code == 204
+    assert [n["productId"] for n in await notices()] == [2]
+
+    await client.post("/v1/links", json=page(1), headers=API)
+    await claim(client)
+    await client.post("/worker/links/1/result", json=gone, headers=WORKER)
+    assert [n["productId"] for n in await notices()] == [2, 1]
+
+
+async def test_알림_칸이_생기기_전에_끝난_것은_다시_알리지_않는다(client: AsyncClient) -> None:
+    async with await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True) as conn:
+        await conn.execute("ALTER TABLE affiliate_links DROP COLUMN notified_at")
+        await conn.execute(
+            "INSERT INTO affiliate_links (product_id, status, link) VALUES (1, 'done', 'x')"
+        )
+    async with serve() as upgraded:
+        assert (await upgraded.post("/worker/notices", headers=WORKER)).json() == {"items": []}
+
+
+async def test_기다리는_동안_발급기를_깨우고_일하는_중에는_다시_깨우지_않는다(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    woken: list[str] = []
+
+    def post(url: str) -> None:
+        woken.append(url)
+        time.sleep(0.6)
+
+    monkeypatch.setattr("app.issuer._post", post)
+    async with serve(issuer_url="http://issuer", wait_seconds=0.5) as http:
+        await asyncio.gather(
+            *(http.post("/v1/links", json=page(i), headers=API) for i in range(1, 4))
+        )
+        assert woken == ["http://issuer"]
+        await asyncio.sleep(0.4)
+        assert (await http.get("/v1/links/1", headers=API)).status_code == 202
+        await asyncio.sleep(0.1)
+        assert len(woken) == 2
